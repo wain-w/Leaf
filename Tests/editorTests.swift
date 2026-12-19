@@ -32,6 +32,20 @@ func editorTests(_ root:URL) throws {
     spin()
     let editor = n.navigation.editor!.view!
     let storage = editor.textStorage!
+    precondition(LeafTheme.system.palette(.light) == .green && LeafTheme.system.palette(.dark) == .ink)
+    let initialSelection = editor.selectedRange()
+    for theme in [LeafTheme.paper,.blue,.ink,.green] {
+        lib.theme = theme
+        let palette = theme.palette(.light)
+        waitFor("即时编辑配色 " + theme.name) {
+            editor.backgroundColor == palette.color(palette.background) &&
+            (storage.attribute(.foregroundColor,at:2,effectiveRange:nil) as? NSColor) == palette.color(palette.title)
+        }
+        precondition(n.navigation.editor?.view === editor && n.text == text && !n.dirty && initialSelection == editor.selectedRange())
+        precondition(Library().theme == theme)
+    }
+    lib.theme = .system
+    print("PASS  Instant editor themes & preference")
     let pos = (text as NSString).range(of:"粗体").location
     func size(_ i:Int)->Double {(storage.attribute(.font,at:i,effectiveRange:nil) as! NSFont).pointSize}
     print("style #,bold marker,bold",size(0),size(pos-2),size(pos))

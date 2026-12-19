@@ -38,7 +38,7 @@ let fm = FileManager.default
 let scratch = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
 defer {
     try? fm.removeItem(at:scratch)
-    for key in ["lastFile","lastFolder","lastFolderPath"] { UserDefaults.standard.removeObject(forKey:key) }
+    for key in ["lastFile","lastFolder","lastFolderPath","lastTabs","selectedTab","leafTheme"] { UserDefaults.standard.removeObject(forKey:key) }
 }
 for (label, suite) in suites {
     let folder = scratch.appendingPathComponent(label,isDirectory:true)

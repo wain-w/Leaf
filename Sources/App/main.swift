@@ -1,8 +1,10 @@
 import SwiftUI
+import Combine
 
 class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
     let lib = Library()
     var window:NSWindow!
+    private var appearanceBinding:AnyCancellable?
     func applicationWillFinishLaunching(_ notification:Notification) {
         let main = NSMenu()
         func menu(_ name:String) -> NSMenu {
@@ -37,6 +39,7 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         command(edit,"在文件夹中查找","f",#selector(search),[.command,.shift])
         let view = menu("显示")
         command(view,"切换侧边栏","s",#selector(sidebar),[.command,.option])
+        command(view,"主题","t",#selector(toggleThemes),[.command,.option])
         command(view,"文档大纲","o",#selector(toggleOutline),[.command,.option])
         command(view,"分屏同步滚动","l",#selector(toggleSync),[.command,.option])
         for (index,mode) in Mode.allCases.enumerated() {
@@ -55,6 +58,10 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let frame = NSScreen.main?.visibleFrame ?? NSRect(x:0,y:0,width:1260,height:850)
         let size = NSSize(width:min(1160,frame.width*0.9),height:min(790,frame.height*0.9))
         window = NSWindow(contentRect:NSRect(origin:.zero,size:size),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        appearanceBinding = lib.$theme.map { theme -> NSAppearance? in
+            guard theme != .system else {return nil}
+            return NSAppearance(named:theme.palette(.light).dark ? .darkAqua:.aqua)
+        }.assign(to:\.appearance,on:window)
         window.title = "Leaf"
         window.delegate = self
         window.isReleasedWhenClosed = false
@@ -84,6 +91,7 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool { NSApp.terminate(nil); return false }
+    func applicationWillTerminate(_ notification:Notification) {lib.rememberTabs()}
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
         lib.notes.allSatisfy(lib.confirm) ? .terminateNow : .terminateCancel
     }
@@ -93,9 +101,14 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
     @objc func save(){if let n = lib.current { lib.save(n) }}
     @objc func copyNote(){if let n = lib.current { lib.create(n) }}
     @objc func reveal(){if let n = lib.current { NSWorkspace.shared.activateFileViewerSelecting([n.url]) }}
-    @objc func closeTab(){if let n = lib.current {lib.close(n)} else {window.performClose(nil)}}
+    @objc func closeTab(){
+        if lib.browser != nil {lib.browser = nil}
+        else if let n = lib.current {lib.close(n)}
+        else {window.performClose(nil)}
+    }
     @objc func search(){lib.sidebar = true;lib.searchFocus = UUID()}
     @objc func sidebar(){lib.sidebar.toggle()}
+    @objc func toggleThemes(){if lib.browser == nil {lib.showThemes.toggle()}}
     @objc func toggleOutline(){lib.outline.toggle()}
     @objc func toggleSync(){lib.sync.toggle()}
     @objc func switchMode(_ item:NSMenuItem){

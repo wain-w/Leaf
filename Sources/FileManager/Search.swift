@@ -54,6 +54,7 @@ struct Matches {
 }
 
 struct FolderSearch:View {
+    @Environment(\.leafPalette) private var colors
     @ObservedObject var lib:Library
     @FocusState private var focused:Bool
     @State private var matches = Matches()
@@ -67,7 +68,7 @@ struct FolderSearch:View {
             if !lib.query.isEmpty {
                 Button {lib.query = ""} label:{ Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary) }.buttonStyle(.plain).help("清空搜索")
             }
-        }.padding(.horizontal,8).frame(height:29).background(paper.opacity(0.88),in:RoundedRectangle(cornerRadius:8))
+        }.padding(.horizontal,8).frame(height:29).background(colors.page.opacity(0.88),in:RoundedRectangle(cornerRadius:8))
             .padding(.horizontal,10).padding(.bottom,6)
             .onChange(of:lib.searchFocus,initial:true){_,value in if value != nil {focused = true;lib.searchFocus = nil}}
             .task(id:SearchKey(query:lib.query,root:lib.root,version:lib.generation)) {
@@ -99,10 +100,10 @@ struct FolderSearch:View {
                                 HStack {
                                     Text(hit.url.lastPathComponent).lineLimit(1).truncationMode(.middle).fontWeight(.medium)
                                     Spacer()
-                                    if hit.line > 0 {Text("L\(hit.line)").font(.caption).foregroundStyle(green)}
+                                    if hit.line > 0 {Text("L\(hit.line)").font(.caption).foregroundStyle(colors.tint)}
                                 }
                                 Text(hit.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
-                            }.padding(8).background(lib.current?.url == hit.url ? green.opacity(0.08) : .clear,in:RoundedRectangle(cornerRadius:6)).contentShape(Rectangle())
+                            }.padding(8).background(lib.current?.url == hit.url ? colors.tint.opacity(0.08) : .clear,in:RoundedRectangle(cornerRadius:6)).contentShape(Rectangle())
                         }.buttonStyle(.plain).help(hit.url.path)
                     }
                 }.padding(.horizontal,7)

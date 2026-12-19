@@ -51,6 +51,8 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
     var js = false
     var revision = 0
     var mermaidLoaded = false
+    private var fitted:Bool?
+    private var palette:Palette?
     static func resource(_ name:String) -> String {
         guard let path = Bundle.main.url(forResource:name,withExtension:"js",subdirectory:"Web") else {return ""}
         return (try? String(contentsOf:path,encoding:.utf8)) ?? ""
@@ -88,14 +90,25 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
     }
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
-        guard let url = action.request.url, action.targetFrame?.isMainFrame == true else { decisionHandler(.cancel); return }
-        if url.scheme == origin.scheme && url.host == origin.host && url.path == "/" { decisionHandler(.allow); return }
+        guard let url = action.request.url else { decisionHandler(.cancel); return }
+        if action.targetFrame?.isMainFrame == true && url.scheme == origin.scheme && url.host == origin.host && url.path == "/" {
+            decisionHandler(.allow)
+            return
+        }
         decisionHandler(.cancel)
-        if action.navigationType == .linkActivated && ["https","http"].contains(url.scheme ?? ""),
-           ask("在默认浏览器中打开链接？",url.absoluteString,["打开","取消"]) == 0 { NSWorkspace.shared.open(url) }
+        guard action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
+              action.targetFrame?.isMainFrame != false, WebSession.allows(url) else {return}
+        if note.kind == .html {
+            note.library?.openWebLink(url,from:note)
+        } else if ask("在默认浏览器中打开链接？",url.absoluteString,["打开","取消"]) == 0 {
+            NSWorkspace.shared.open(url)
+        }
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
         ready = true
+        fitted = nil
+        applyTheme()
+        applyWidth()
         let lines = note.index.headings.map(\.line)
         run("LeafScroll.start(\(lines),\(note.index.starts.count),\(offset))")
         afterRender()
@@ -112,7 +125,23 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
         else if let heading = pending {pending = nil; jump(heading)}
         else if note.navigation.linked {note.navigation.editor?.scrolled()}
     }
+    func setTheme(_ colors:Palette) {
+        guard note.kind != .html, palette != colors else {return}
+        palette = colors
+        web?.underPageBackgroundColor = colors.color(colors.background)
+        applyTheme()
+    }
+    private func applyTheme() {
+        guard ready, let palette else {return}
+        web?.callAsyncJavaScript("LeafPage.theme(rules)",arguments:["rules":palette.cssRules],in:nil,in:.defaultClient,completionHandler:nil)
+    }
+    private func applyWidth() {
+        guard note.kind == .html, ready, fitted != note.fitHTML else {return}
+        fitted = note.fitHTML
+        run("LeafPage.fit(\(note.fitHTML))")
+    }
     func render(_ view:WKWebView) {
+        applyWidth()
         let source = note.text, kind = note.kind
         let positions = kind == .md && note.mode == .split
         guard sourcePositions != positions || rendered?.utf8.elementsEqual(source.utf8) != true || js != note.interactive else { return }
@@ -163,6 +192,7 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
 }
 
 struct Preview: NSViewRepresentable {
+    @Environment(\.leafPalette) private var colors
     @ObservedObject var note:Note
     let zoom:Double
     func makeCoordinator() -> LocalPage { LocalPage(note) }
@@ -184,6 +214,7 @@ struct Preview: NSViewRepresentable {
     }
     func updateNSView(_ view:WKWebView,context:Context) {
         if view.pageZoom != zoom { view.pageZoom = zoom }
+        context.coordinator.setTheme(colors)
         context.coordinator.render(view)
     }
     static func dismantleNSView(_ view:WKWebView,coordinator:LocalPage) {

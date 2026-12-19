@@ -1,10 +1,5 @@
 import SwiftUI
 
-let green = Color(nsColor:NSColor(name:nil) { $0.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? NSColor(red:0.43,green:0.83,blue:0.68,alpha:1) : NSColor(red:0.06,green:0.43,blue:0.34,alpha:1) })
-let paper = Color(nsColor:.textBackgroundColor)
-let chrome = Color(nsColor:.windowBackgroundColor)
-let sidebarColor = Color(nsColor:NSColor(name:nil) { $0.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? .windowBackgroundColor : NSColor(red:0.96,green:0.97,blue:0.965,alpha:1) })
-
 struct Tool:View {
     let icon:String
     let label:String
@@ -20,6 +15,7 @@ struct Tool:View {
 }
 
 struct Tree:View {
+    @Environment(\.leafPalette) private var colors
     @ObservedObject var lib:Library
     let folder:URL
     let depth:Int
@@ -44,12 +40,12 @@ struct Tree:View {
                             Image(systemName:open ? "chevron.down":"chevron.right").font(.system(size:9,weight:.semibold)).frame(width:8)
                         }
                         Image(systemName:item.folder ? "folder" : Kind(item.url).icon).frame(width:16)
-                            .foregroundStyle(active ? green : .secondary)
+                            .foregroundStyle(active ? colors.tint : .secondary)
                         Text(item.name).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength:0)
                     }.padding(.leading,CGFloat(depth*13+10)).padding(.trailing,7).frame(height:31)
-                    .foregroundStyle(active ? green : .primary)
-                    .background(active ? green.opacity(0.13):.clear,in:RoundedRectangle(cornerRadius:7))
+                    .foregroundStyle(active ? colors.tint : .primary)
+                    .background(active ? colors.tint.opacity(0.13):.clear,in:RoundedRectangle(cornerRadius:7))
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.name)
                 if item.folder && open { Tree(lib:lib,folder:item.url,depth:depth+1) }
@@ -64,21 +60,22 @@ struct Tree:View {
 }
 
 struct Tab:View {
+    @Environment(\.leafPalette) private var colors
     @ObservedObject var lib:Library
     @ObservedObject var note:Note
     @State private var hover = false
     var body:some View {
         let active = lib.current === note
         HStack(spacing:8) {
-            Image(systemName:note.kind.icon).foregroundStyle(active ? green : .secondary)
+            Image(systemName:note.kind.icon).foregroundStyle(active ? colors.tint : .secondary)
             Text(note.name).lineLimit(1).truncationMode(.middle).font(.system(size:12,weight:active ? .medium:.regular))
             Button { lib.close(note) } label:{
                 Image(systemName:note.dirty && !hover ? "circle.fill":"xmark").font(.system(size:9,weight:.bold))
-                    .foregroundStyle(note.dirty ? green : .secondary).frame(width:15,height:18).contentShape(Rectangle())
+                    .foregroundStyle(note.dirty ? colors.tint : .secondary).frame(width:15,height:18).contentShape(Rectangle())
             }.buttonStyle(.plain).help("关闭标签页")
         }.padding(.horizontal,12).frame(maxWidth:255).frame(height:36)
-            .background(active ? paper : hover ? paper.opacity(0.5):.clear)
-            .overlay(alignment:.top){ if active {green.frame(height:2)} }
+            .background(active ? colors.page : hover ? colors.page.opacity(0.5):.clear)
+            .overlay(alignment:.top){ if active {colors.tint.frame(height:2)} }
             .overlay(alignment:.trailing){Divider()}
             .contentShape(Rectangle()).onTapGesture {lib.current = note}.onHover {hover = $0}
             .help(note.url.path)
@@ -86,6 +83,7 @@ struct Tab:View {
 }
 
 struct Controls:View {
+    @Environment(\.leafPalette) private var colors
     @ObservedObject var lib:Library
     @ObservedObject var note:Note
     var body:some View {
@@ -96,7 +94,7 @@ struct Controls:View {
         }
         if note.mode == .split {
             Tool(icon:lib.sync ? "link" : "link.badge.plus",label:lib.sync ? "关闭同步滚动  ⌥⌘L" : "开启同步滚动  ⌥⌘L"){lib.sync.toggle()}
-                .foregroundStyle(lib.sync ? green : .secondary)
+                .foregroundStyle(lib.sync ? colors.tint : .secondary)
         }
         Picker("显示方式",selection:$note.mode) {
             ForEach(Mode.allCases.filter { note.kind == .md || $0 != .source },id:\.self) { mode in
@@ -106,12 +104,13 @@ struct Controls:View {
         Button {lib.save(note)} label:{Label("保存",systemImage:"square.and.arrow.down")}
             .disabled(!note.dirty).help("保存到原文件  ⌘S")
         Tool(icon:"list.bullet.indent",label:"文档大纲  ⌥⌘O"){lib.outline.toggle()}
-            .foregroundStyle(lib.outline ? green : .primary)
-            .background(lib.outline ? green.opacity(0.1) : .clear,in:RoundedRectangle(cornerRadius:6))
+            .foregroundStyle(lib.outline ? colors.tint : .primary)
+            .background(lib.outline ? colors.tint.opacity(0.1) : .clear,in:RoundedRectangle(cornerRadius:6))
     }
 }
 
 struct Document:View {
+    @Environment(\.leafPalette) private var colors
     @ObservedObject var lib:Library
     @ObservedObject var note:Note
     var body:some View {
@@ -127,7 +126,13 @@ struct Document:View {
             }
             Divider()
             HStack(spacing:12) {
-                Text(note.kind.rawValue).foregroundStyle(green).fontWeight(.medium)
+                Text(note.kind.rawValue).foregroundStyle(colors.tint).fontWeight(.medium)
+                if note.kind == .html && note.mode != .edit {
+                    Button { note.fitHTML.toggle() } label: {
+                        Label(note.fitHTML ? "适宽" : "原版",systemImage:"arrow.left.and.right")
+                    }.foregroundStyle(note.fitHTML ? colors.tint : .secondary)
+                        .help(note.fitHTML ? "恢复 HTML 原始宽度" : "适应预览宽度")
+                }
                 Text("UTF-8")
                 Text("\(note.text.count) 字符")
                 if note.live {Text("光标所在段落显示标记").lineLimit(1)}
@@ -138,12 +143,14 @@ struct Document:View {
                 Button("\(Int((lib.zoom*100).rounded()))%"){lib.zoom = 1}.frame(width:38)
                 Button {lib.zoom = min(2.5,lib.zoom+0.1)} label:{Image(systemName:"plus").frame(width:18)}
             }.font(.system(size:11)).monospacedDigit().buttonStyle(.plain).foregroundStyle(.secondary)
-                .padding(.horizontal,14).frame(height:28).background(chrome)
+                .padding(.horizontal,14).frame(height:28).background(colors.chrome)
         }
     }
 }
 
 struct Workspace:View {
+    @Environment(\.colorScheme) private var scheme
+    private var colors:Palette {lib.theme.palette(scheme)}
     @ObservedObject var lib:Library
     var body:some View {
         VStack(spacing:0) {
@@ -155,13 +162,18 @@ struct Workspace:View {
                 Button {lib.choose(true)} label:{Label("打开文件夹",systemImage:"folder")}
                 Spacer()
                 if let n = lib.current { Controls(lib:lib,note:n) }
-            }.padding(.horizontal,14).frame(height:50).background(chrome)
+                Tool(icon:"paintpalette",label:"主题  ⌥⌘T"){lib.showThemes.toggle()}
+                    .foregroundStyle(lib.showThemes ? colors.tint:colors.foreground)
+                    .popover(isPresented:$lib.showThemes,arrowEdge:.bottom) {
+                        ThemePanel(lib:lib).environment(\.leafPalette,colors)
+                    }
+            }.padding(.horizontal,14).frame(height:50).background(colors.chrome)
             Divider()
             HStack(spacing:0) {
                 if lib.sidebar {
                     VStack(spacing:0) {
                         HStack(spacing:6) {
-                            Image(systemName:"folder.fill").foregroundStyle(green).font(.system(size:13))
+                            Image(systemName:"folder.fill").foregroundStyle(colors.tint).font(.system(size:13))
                             Text(lib.root?.lastPathComponent ?? "文件夹").font(.system(size:12,weight:.semibold)).lineLimit(1)
                             Spacer()
                             Tool(icon:"arrow.clockwise",label:"刷新文件列表"){lib.generation += 1}
@@ -175,12 +187,12 @@ struct Workspace:View {
                         }
                         Divider()
                         HStack {
-                            Image(systemName:"leaf.fill").foregroundStyle(green)
+                            Image(systemName:"leaf.fill").foregroundStyle(colors.tint)
                             Text("Leaf").fontWeight(.semibold)
                             Spacer()
-                            Text("1.2").foregroundStyle(.secondary)
+                            Text(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Leaf").foregroundStyle(.secondary)
                         }.font(.caption).padding(.horizontal,16).frame(height:28)
-                    }.frame(width:205).background(sidebarColor)
+                    }.frame(width:205).background(colors.side)
                     Divider()
                 }
                 VStack(spacing:0) {
@@ -188,25 +200,33 @@ struct Workspace:View {
                         ScrollViewReader { proxy in
                             ScrollView(.horizontal,showsIndicators:false) {
                                 HStack(spacing:0) {ForEach(lib.notes) {tab in Tab(lib:lib,note:tab).id(tab.id)}}
-                            }.onChange(of:n.id){_,id in proxy.scrollTo(id)}
-                        }.frame(height:36).background(chrome)
+                            }.onChange(of:n.id,initial:true){_,id in proxy.scrollTo(id)}
+                        }.frame(height:36).background(colors.chrome)
                         Divider()
                         Document(lib:lib,note:n).id(n.id)
                     } else {
                         Spacer()
-                        Image(systemName:"leaf").font(.system(size:42,weight:.light)).foregroundStyle(green)
+                        Image(systemName:"leaf").font(.system(size:42,weight:.light)).foregroundStyle(colors.tint)
                         Text("Leaf").font(.largeTitle.bold()).padding(.vertical,10)
                         Text("从左侧选择文档，或拖入 Markdown、HTML 和 TXT 文件").foregroundStyle(.secondary)
                         HStack {Button("打开文件"){lib.choose(false)};Button("新建笔记"){lib.create()}}.padding()
                         Spacer()
                     }
-                }.frame(minWidth:370,maxWidth:.infinity,maxHeight:.infinity).background(paper)
+                }.frame(minWidth:370,maxWidth:.infinity,maxHeight:.infinity).background(colors.page)
                 if lib.outline, let note = lib.current {
                     Divider()
                     Outline(note:note,navigation:note.navigation).id(note.id)
                 }
             }
-        }.tint(green).dropDestination(for:URL.self) {urls,_ in
+        }.disabled(lib.browser != nil).accessibilityHidden(lib.browser != nil)
+        .overlay {
+            if let browser = lib.browser {
+                WebReader(session:browser) {lib.browser = nil}
+            }
+        }.tint(colors.tint)
+        .environment(\.leafPalette,colors)
+        .environment(\.colorScheme,colors.dark ? .dark:.light)
+        .dropDestination(for:URL.self) {urls,_ in
             let files = urls.filter(\.isFileURL)
             files.forEach(lib.open)
             return !files.isEmpty
@@ -215,6 +235,7 @@ struct Workspace:View {
 }
 
 struct Outline:View {
+    @Environment(\.leafPalette) private var colors
     @ObservedObject var note:Note
     @ObservedObject var navigation:Navigation
     var body:some View {
@@ -236,19 +257,19 @@ struct Outline:View {
                             let active = h.id == navigation.active
                             Button {navigation.jump(h)} label:{
                                 HStack(spacing:6) {
-                                    Capsule().fill(active ? green : .clear).frame(width:3,height:14)
+                                    Capsule().fill(active ? colors.tint : .clear).frame(width:3,height:14)
                                     Text(h.title.isEmpty ? "未命名标题" : h.title).lineLimit(2).multilineTextAlignment(.leading)
                                         .font(.system(size:h.level == 1 ? 13:12.5,weight:h.level == 1 || active ? .semibold:.regular))
                                     Spacer(minLength:0)
                                 }.padding(.leading,CGFloat(4+min(4,h.level-1)*10)).padding(.trailing,6).padding(.vertical,7)
-                                    .foregroundStyle(active ? green : .primary)
-                                    .background(active ? green.opacity(0.1):.clear,in:RoundedRectangle(cornerRadius:6))
+                                    .foregroundStyle(active ? colors.tint : .primary)
+                                    .background(active ? colors.tint.opacity(0.1):.clear,in:RoundedRectangle(cornerRadius:6))
                                     .contentShape(Rectangle())
                             }.buttonStyle(.plain).help(h.title).id(h.id)
                         }
                     }.padding(8)
                 }.onChange(of:navigation.active,initial:true) {_,id in proxy.scrollTo(id)}
             }
-        }.frame(width:196).background(sidebarColor)
+        }.frame(width:196).background(colors.side)
     }
 }

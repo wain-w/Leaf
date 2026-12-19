@@ -4,10 +4,47 @@ const LeafPage = (() => {
         const a = event.target.closest?.('a[href]');
         if (!a || !event.isTrusted || event.button !== 0 || event.defaultPrevented) return;
         const raw = a.getAttribute('href').trim();
-        if (!raw || raw.startsWith('//') || /^(?!file:)[a-z][a-z0-9+.-]*:/i.test(raw)) return;
+        if (!raw || /^(?!file:)[a-z][a-z0-9+.-]*:/i.test(raw)) return;
         event.preventDefault();
         window.webkit.messageHandlers.documentLink.postMessage(raw);
     },true);
+
+    // Adjust only a centered page shell, never the nested cards or text columns.
+    // A constructed sheet keeps the original DOM intact for incremental updates.
+    let sheet;
+    function layout() {
+        sheet.replaceSync('');
+        const body = document.body;
+        const candidates = [body, ...body.children].filter(el =>
+            el.matches('body,main,article,div') && el.offsetWidth >= 300);
+        for (const el of candidates) {
+            const box = el.getBoundingClientRect();
+            if (box.left < 28 || Math.abs(innerWidth-box.right-box.left) > 3) continue;
+            const style = getComputedStyle(el);
+            if (style.position !== 'static' && style.position !== 'relative') continue;
+            if (el !== body && !el.matches('main,article,.container,.wrapper,.wrap,.page,#app,#content') &&
+                candidates.length !== 2) continue;
+            const selector = el === body ? 'body' : 'body > :nth-child(' +
+                ([...body.children].indexOf(el)+1) + ')';
+            const gap = Math.max(0, 18 - parseFloat(style.paddingLeft));
+            sheet.replaceSync(selector + '{width:auto!important;max-width:none!important;' +
+                'margin-inline:' + gap + 'px!important}');
+            break;
+        }
+    }
+    function fit(enabled) {
+        if (sheet) {
+            removeEventListener('resize',layout);
+            document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
+            sheet = null;
+        }
+        if (enabled) {
+            sheet = new CSSStyleSheet();
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets,sheet];
+            layout();
+            addEventListener('resize',layout);
+        }
+    }
 
     function locate(target) {
         const headings = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6')];
@@ -49,6 +86,7 @@ const LeafPage = (() => {
         if (!fresh.head.isEqualNode(document.head) || fresh.compatMode !== document.compatMode) return false;
         const x=scrollX, y=scrollY;
         reconcile(document.documentElement,fresh.documentElement);
+        if (sheet) layout();
         LeafScroll.update(headings,count);
         window.scrollTo({left:x,top:y,behavior:'instant'});
         return true;
@@ -84,5 +122,13 @@ const LeafPage = (() => {
         }
         return blocks.length;
     }
-    return {patch,locate,diagrams};
+    let themeSheet;
+    function theme(rules) {
+        if (!themeSheet) {
+            themeSheet = new CSSStyleSheet();
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, themeSheet];
+        }
+        themeSheet.replaceSync(rules);
+    }
+    return {patch,locate,diagrams,fit,theme};
 })();

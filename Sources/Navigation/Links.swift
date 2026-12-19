@@ -3,6 +3,11 @@ import WebKit
 
 extension Library {
     func follow(_ raw:String,from origin:Note) {
+        // Protocol-relative links would otherwise inherit the private leaf-local scheme.
+        if raw.hasPrefix("//") {
+            if let url = URL(string:"https:" + raw) {openWebLink(url,from:origin)}
+            return
+        }
         let allowed = CharacterSet.urlFragmentAllowed.union(CharacterSet(charactersIn:"#%"))
         guard current === origin, let encoded = raw.addingPercentEncoding(withAllowedCharacters:allowed),
               let parts = URLComponents(string:encoded),

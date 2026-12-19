@@ -45,6 +45,7 @@ final class Note: ObservableObject, Identifiable {
         }
     }
     @Published var interactive = false
+    @Published var fitHTML = true
     @Published private(set) var saved:String
     private var original:Data
     private let bom:Bool
@@ -114,15 +115,28 @@ final class Library: ObservableObject {
             }
         }
     }
+    @Published var theme = LeafTheme(rawValue:UserDefaults.standard.string(forKey:"leafTheme") ?? "") ?? .system {
+        didSet {UserDefaults.standard.set(theme.rawValue,forKey:"leafTheme")}
+    }
+    @Published var showThemes = false
+    @Published var browser:WebSession?
     @Published var outline = false
     @Published var sync = true
     private var remembered:URL?
     private func remember(_ folder:URL) {
         let defaults = UserDefaults.standard
-        if folder != remembered { defaults.removeObject(forKey:"lastFile") }
+        if folder != remembered {
+            for key in ["lastFile","lastTabs","selectedTab"] {defaults.removeObject(forKey:key)}
+        }
         remembered = folder
         defaults.set(try? folder.bookmarkData(), forKey:"lastFolder")
         defaults.set(folder.path, forKey:"lastFolderPath")
+    }
+    func rememberTabs() {
+        guard let root, root == remembered else {return}
+        let defaults = UserDefaults.standard
+        defaults.set(notes.map { $0.url.path },forKey:"lastTabs")
+        defaults.set(current?.url.path,forKey:"selectedTab")
     }
     func restoreFolder() {
         let defaults = UserDefaults.standard
@@ -136,7 +150,17 @@ final class Library: ObservableObject {
               FileManager.default.isReadableFile(atPath:folder.path) else { return }
         remembered = folder
         open(folder)
-        if let name = defaults.string(forKey:"lastFile") {
+        if let paths = defaults.stringArray(forKey:"lastTabs") {
+            let selected = defaults.string(forKey:"selectedTab")
+            for path in paths {
+                let file = URL(fileURLWithPath:path).standardizedFileURL
+                guard formats.contains(file.pathExtension.lowercased()),
+                      (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true,
+                      let note = try? Note(file) else {continue}
+                notes.append(note)
+            }
+            current = notes.first(where:{$0.url.path == selected}) ?? notes.last
+        } else if let name = defaults.string(forKey:"lastFile") {
             let file = folder.appendingPathComponent(name).standardizedFileURL.resolvingSymlinksInPath()
             if file.path.hasPrefix(folder.path + "/"), (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true,
                let note = try? Note(file) { notes.append(note); current = note }

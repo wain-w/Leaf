@@ -7,7 +7,9 @@ final class Writing:NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
     private static let glyphKey = NSAttributedString.Key("LeafListGlyph")
     private var lastLine = -1
     private var scale:CGFloat = 0
-    private let accent = NSColor(name:nil) { $0.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? .systemMint : NSColor(srgbRed:0.06,green:0.43,blue:0.34,alpha:1) }
+    var colors = Palette.green {
+        didSet {if oldValue != colors {fullUpdate = true}}
+    }
     private var textAttributes:[NSAttributedString.Key:Any] = [:]
     private var fullUpdate = true
     private var dirty = IndexSet()
@@ -33,11 +35,12 @@ final class Writing:NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
         let all = fullUpdate || scale != zoom
         guard all || !dirty.isEmpty || line != lastLine else {return}
         scale = zoom
+        let accent = colors.color(colors.accent)
         let base = 17*zoom
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 6*zoom
         style.paragraphSpacing = 2*zoom
-        textAttributes = [.font:NSFont.systemFont(ofSize:base),.foregroundColor:NSColor.textColor,.paragraphStyle:style]
+        textAttributes = [.font:NSFont.systemFont(ofSize:base),.foregroundColor:colors.color(colors.text),.paragraphStyle:style]
         storage.beginEditing()
         let source = storage.string as NSString
         if all {storage.setAttributes(textAttributes,range:NSRange(location:0,length:storage.length))}
@@ -60,7 +63,7 @@ final class Writing:NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
                 continue
             }
             let mono = NSFont.monospacedSystemFont(ofSize:base*0.88,weight:.regular)
-            let soft = accent.withAlphaComponent(0.075)
+            let soft = colors.color(colors.soft)
             if index.code.contains(i) {
                 paint([.font:mono,.backgroundColor:soft],r)
                 if index.fences.contains(i) {marker(r)}
@@ -70,7 +73,7 @@ final class Writing:NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
             var size = base
             if let level = levels[i] {
                 size = CGFloat([32,25,21,19,18,17][level-1])*zoom
-                paint([.font:NSFont.systemFont(ofSize:size,weight:.bold)],r)
+                paint([.font:NSFont.systemFont(ofSize:size,weight:.bold),.foregroundColor:colors.color(colors.title)],r)
             } else if s.hasPrefix("|") {
                 paint([.font:mono,.backgroundColor:soft],r)
             }
@@ -81,7 +84,7 @@ final class Writing:NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
                     let p = style.mutableCopy() as! NSMutableParagraphStyle
                     p.firstLineHeadIndent = 14
                     p.headIndent = 14
-                    paint([.paragraphStyle:p,.foregroundColor:NSColor.secondaryLabelColor,.backgroundColor:soft],r)
+                    paint([.paragraphStyle:p,.foregroundColor:colors.color(colors.muted),.backgroundColor:soft],r)
                     marker(m.range(at:3))
                 }
                 if m.range(at:4).length > 0 {
@@ -105,7 +108,7 @@ final class Writing:NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
                 } else if m.range(at:3).length > 0 {
                     content = m.range(at:4)
                     switch source.substring(with:m.range(at:3)) {
-                    case "~~":paint([.strikethroughStyle:1,.foregroundColor:NSColor.secondaryLabelColor],content)
+                    case "~~":paint([.strikethroughStyle:1,.foregroundColor:colors.color(colors.muted)],content)
                     case "*","_":paint([.obliqueness:0.18],content)
                     default:paint([.font:NSFont.systemFont(ofSize:size,weight:.bold)],content)
                     }

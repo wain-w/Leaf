@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct Editor:NSViewRepresentable {
+    @Environment(\.leafPalette) private var colors
     @ObservedObject var note:Note
     let zoom:Double
     let live:Bool
@@ -8,6 +9,7 @@ struct Editor:NSViewRepresentable {
         let note:Note
         let writing = Writing()
         weak var view:NSTextView?
+        var palette:Palette?
         var zoom:CGFloat = 1
         var live = false
         var styling = false
@@ -102,6 +104,7 @@ struct Editor:NSViewRepresentable {
         handler.view = editor
         handler.zoom = zoom
         handler.live = live
+        handler.writing.colors = colors
         note.navigation.editor = handler
         editor.isRichText = false
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -144,6 +147,15 @@ struct Editor:NSViewRepresentable {
     }
     func updateNSView(_ scroll:NSScrollView,context:Context) {
         let editor = scroll.documentView as! NSTextView
+        let handler = context.coordinator
+        if handler.palette != colors {
+            handler.palette = colors
+            handler.writing.colors = colors
+            scroll.backgroundColor = colors.color(colors.background)
+            editor.backgroundColor = scroll.backgroundColor
+            editor.insertionPointColor = colors.color(colors.accent)
+            if !live {editor.textColor = colors.color(colors.text)}
+        }
         if live {
             context.coordinator.zoom = zoom
             context.coordinator.schedule()
