@@ -84,6 +84,56 @@ func fileTests(_ root:URL) throws {
     precondition(FolderSidebar.width(385,available:1200,outline:true) == 385)
     precondition(FolderSidebar.width(520,available:800,outline:true) == 224)
     print("PASS  Sidebar width, folder migration, deduplication, search, removal & restore")
+    let formats = dir.appendingPathComponent("新格式",isDirectory:true)
+    try fm.createDirectory(at:formats,withIntermediateDirectories:true)
+    let plist = try Data(contentsOf:URL(fileURLWithPath:"Sources/App/Info.plist"))
+    let info = try PropertyListSerialization.propertyList(from:plist,format:nil) as! [String:Any]
+    let types = info["CFBundleDocumentTypes"] as! [[String:Any]]
+    var declared = Set<String>()
+    for type in types {
+        let role = type["CFBundleTypeRole"] as! String
+        for ext in type["CFBundleTypeExtensions"] as! [String] {
+            let file = formats.appendingPathComponent("文件." + ext.uppercased())
+            precondition(declared.insert(ext).inserted && Kind(file)?.editable == (role == "Editor"))
+        }
+    }
+    precondition(declared == Set(Kind.extensions.values.flatMap {$0.split(separator:" ").map(String.init)}))
+    let mixed = Library()
+    mixed.open(formats)
+    for ext in ["JSON","log","sql","yaml","xml","java","py","js","csv","tsv"] {
+        let file = formats.appendingPathComponent("样例." + ext)
+        let data = Data("\u{FEFF}原文\r\n".utf8)
+        try data.write(to:file)
+        let note = try Note(file)
+        note.text += "第二行\n"
+        try note.write()
+        let bytes = try Data(contentsOf:file)
+        precondition(bytes == data + Data("第二行\r\n".utf8))
+    }
+    let json = formats.appendingPathComponent("样例.JSON")
+    mixed.open(json)
+    let binary = Data([0,255,0,12])
+    for ext in ["PDF","png","JPG","docx","xlsx","pptx","rtf"] {
+        let file = formats.appendingPathComponent("只读." + ext)
+        try binary.write(to:file)
+        let note = try Note(file)
+        precondition(!note.kind.editable && note.text.isEmpty && !note.dirty)
+        note.text = "禁止回写"
+        do {try note.write(); fatalError("只读文件不能保存")} catch {}
+        let kept = try Data(contentsOf:file)
+        precondition(kept == binary)
+    }
+    let byName = try Matches.scan(roots:[formats],query:"只读",drafts:[:])
+    precondition(byName.hits.count == 7 && byName.skipped == 0 && byName.hits.allSatisfy {$0.line == 0})
+    let byBody = try Matches.scan(roots:[formats],query:"第二行",drafts:[:])
+    precondition(byBody.hits.count == 10 && byBody.hits.allSatisfy {$0.line == 2})
+    mixed.follow("只读.PDF",from:mixed.current!)
+    precondition(mixed.current?.kind == .pdf && mixed.current?.mode == .read)
+    let session = Library()
+    session.restoreFolder()
+    precondition(session.notes.map(\.kind) == [.code,.pdf] && session.current?.kind == .pdf)
+    precondition(Kind(formats.appendingPathComponent("不支持.bin")) == nil)
+    print("PASS  File associations, UTF-8 editing, read-only protection, search, links & mixed tabs")
     let invalid = dir.appendingPathComponent("子文件夹/错误编码.txt")
     try Data([0xff,0xfe,0x00]).write(to:invalid)
     do { _ = try Note(invalid); fatalError() } catch { print("invalid UTF-8 rejected") }

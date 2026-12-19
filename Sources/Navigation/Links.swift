@@ -15,8 +15,8 @@ extension Library {
         let path = parts.path
         let base = origin.url.deletingLastPathComponent()
         let target = (path.isEmpty ? origin.url : URL(fileURLWithPath:path,relativeTo:base)).standardizedFileURL.resolvingSymlinksInPath()
-        guard formats.contains(target.pathExtension.lowercased()) else {
-            _ = ask("无法打开此链接","Leaf 支持 Markdown、HTML 和纯文本文档。")
+        guard Kind(target) != nil else {
+            _ = ask("无法打开此链接","Leaf 暂不支持此链接的文件格式。")
             return
         }
         if !target.path.hasPrefix(base.path + "/") && !contains(target) {
@@ -29,7 +29,7 @@ extension Library {
         open(target)
         guard let note = current, note.url == target else {return}
         if note.mode != .split { note.mode = .read }
-        if let fragment = parts.fragment, !fragment.isEmpty {
+        if note.kind.editable, let fragment = parts.fragment, !fragment.isEmpty {
             note.navigation.anchor = fragment
             note.navigation.preview?.locate()
         }

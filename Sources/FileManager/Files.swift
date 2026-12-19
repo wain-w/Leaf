@@ -1,17 +1,47 @@
 import SwiftUI
 
-let formats = ["md","markdown","mdown","html","htm","txt","text"]
 enum Mode: String, CaseIterable { case read = "阅读", edit = "编辑", split = "分屏", source = "源码" }
-enum Kind: String {
-    case md = "Markdown", html = "HTML", txt = "TXT"
-    init(_ url: URL) {
-        switch url.pathExtension.lowercased() {
-        case "html","htm": self = .html
-        case "txt","text": self = .txt
-        default: self = .md
+enum Kind {
+    case md, html, txt, csv, tsv, code, pdf, image, word, sheet, slides
+
+    static let extensions:[Kind:String] = [
+        .md:"md markdown mdown mkd mkdn",
+        .html:"html htm",
+        .txt:"txt text",
+        .csv:"csv",
+        .tsv:"tsv",
+        .code:"json jsonl ndjson jsonc yaml yml xml toml ini conf cfg properties log sql py java js ts jsx tsx mjs cjs css sh zsh bash swift go rs c h cpp hpp cs rb php kt kts dart vue scss diff patch",
+        .pdf:"pdf",
+        .image:"png jpg jpeg gif webp heic heif bmp tif tiff avif",
+        .word:"doc docx rtf",
+        .sheet:"xls xlsx",
+        .slides:"ppt pptx"
+    ]
+    private static let types = Dictionary(uniqueKeysWithValues:extensions.flatMap {kind,list in
+        list.split(separator:" ").map {(String($0),kind)}
+    })
+    init?(_ url:URL) {
+        guard let kind = Self.types[url.pathExtension.lowercased()] else {return nil}
+        self = kind
+    }
+    var editable:Bool {
+        switch self {
+        case .md,.html,.txt,.csv,.tsv,.code: return true
+        case .pdf,.image,.word,.sheet,.slides: return false
         }
     }
-    var icon: String { self == .html ? "chevron.left.forwardslash.chevron.right" : self == .md ? "text.alignleft" : "doc.plaintext" }
+    var icon:String {
+        switch self {
+        case .md: return "text.alignleft"
+        case .html,.code: return "chevron.left.forwardslash.chevron.right"
+        case .txt: return "doc.plaintext"
+        case .csv,.tsv,.sheet: return "tablecells"
+        case .pdf: return "doc.richtext"
+        case .word: return "doc.text"
+        case .slides: return "rectangle.on.rectangle"
+        case .image: return "photo"
+        }
+    }
 }
 func ask(_ title:String, _ message:String, _ buttons:[String] = ["好"]) -> Int {
     let alert = NSAlert()
@@ -27,9 +57,15 @@ final class Note: ObservableObject, Identifiable {
     let id = UUID()
     let url: URL
     let kind: Kind
+    var formatName:String {kind == .md ? "Markdown" : url.pathExtension.uppercased()}
     var name:String { url.lastPathComponent }
     @Published var text:String {
-        didSet { index = DocumentIndex(text,kind) }
+        didSet {
+            index = DocumentIndex(text,kind)
+            revision += 1
+            countCache = nil
+            dirty = !text.utf8.elementsEqual(saved.utf8)
+        }
     }
     private(set) var index:DocumentIndex
     let navigation = Navigation()
@@ -45,31 +81,52 @@ final class Note: ObservableObject, Identifiable {
         }
     }
     @Published var interactive = false
-    @Published var fitHTML = true
-    @Published private(set) var saved:String
+    @Published var fitWidth = true
+    @Published var zoom = 1.0
+    func adjustZoom(_ step:Int) {zoom = min(2.5,max(0.6,zoom + Double(step)/10))}
+    @Published private var saved:String
+    private(set) var revision = 0
+    private var countCache:Int?
+    var characterCount:Int {
+        if let countCache {return countCache}
+        let count = text.count
+        countCache = count
+        return count
+    }
     private var original:Data
     private let bom:Bool
     private let crlf:Bool
-    var dirty:Bool { !text.utf8.elementsEqual(saved.utf8) }
+    private(set) var dirty = false
     var selection = NSRange(location:0,length:0)
     var editOffset = NSPoint.zero
     var readOffset:Double = 0
     init(_ file:URL) throws {
         url = file.standardizedFileURL.resolvingSymlinksInPath()
-        kind = Kind(file)
-        guard formats.contains(file.pathExtension.lowercased()) else { throw problem("Leaf 支持 Markdown、HTML 和 TXT 文件。") }
-        let data = try Data(contentsOf:url)
+        guard let kind = Kind(url) else {throw problem("Leaf 暂不支持「\(file.lastPathComponent)」的文件格式。")}
+        self.kind = kind
+        guard (try url.resourceValues(forKeys:[.isRegularFileKey])).isRegularFile == true,
+              FileManager.default.isReadableFile(atPath:url.path) else {throw problem("无法读取此文件。")}
+        // Quick Look loads only the selected tab. Never decode a preview file as UTF-8.
+        let data = kind.editable ? try Data(contentsOf:url) : Data()
         original = data
-        bom = data.starts(with:[0xef,0xbb,0xbf])
-        guard let source = String(data:data.dropFirst(bom ? 3:0),encoding:.utf8), !source.utf8.contains(0)
-        else { throw problem("无法以 UTF-8 读取 \(file.lastPathComponent)，原文件保持不变。") }
-        crlf = source.contains("\r\n") && !source.replacingOccurrences(of:"\r\n",with:"").contains("\n")
-        let value = crlf ? source.replacingOccurrences(of:"\r\n",with:"\n") : source
+        let decoded = try Self.decode(data,file)
+        bom = decoded.bom
+        crlf = decoded.crlf
+        let value = decoded.text
         index = DocumentIndex(value,kind)
         text = value
         saved = value
     }
+    // Search ranges and editor selections must use the same normalized UTF-16 offsets.
+    static func decode(_ data:Data,_ file:URL) throws -> (text:String,bom:Bool,crlf:Bool) {
+        let bom = data.starts(with:[0xef,0xbb,0xbf])
+        guard let source = String(data:data.dropFirst(bom ? 3:0),encoding:.utf8), !source.utf8.contains(0)
+        else {throw problem("无法以 UTF-8 读取 \(file.lastPathComponent)，原文件保持不变。")}
+        let crlf = source.utf8.contains(13) && source.contains("\r\n") && !source.replacingOccurrences(of:"\r\n",with:"").contains("\n")
+        return (crlf ? source.replacingOccurrences(of:"\r\n",with:"\n") : source,bom,crlf)
+    }
     func write() throws {
+        guard kind.editable else {throw problem("此格式仅支持只读预览。")}
         guard dirty else { return }
         let disk = try Data(contentsOf:url)
         guard disk == original else { throw problem("磁盘上的文件已被其他程序修改。为避免覆盖，请用「文件 → 存储副本」保留你的修改。") }
@@ -77,6 +134,7 @@ final class Note: ObservableObject, Identifiable {
         try data.write(to:url,options:.atomic)
         original = data
         saved = text
+        dirty = false
     }
     func encoded() -> Data {
         let value = crlf ? text.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\n",with:"\r\n") : text
@@ -89,15 +147,33 @@ struct Entry: Identifiable {
     let folder: Bool
     var id:URL { url }
     var name:String { url.lastPathComponent }
-    static func children(_ directory:URL) throws -> [Entry] {
+    static func children(_ directory:URL, sorted:Bool = true) throws -> [Entry] {
         let keys:[URLResourceKey] = [.isDirectoryKey,.isPackageKey,.isRegularFileKey,.isSymbolicLinkKey]
         let files = try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:keys,options:.skipsHiddenFiles)
-        return files.compactMap { url -> Entry? in
-            guard let v = try? url.resourceValues(forKeys:Set(keys)), v.isPackage != true, v.isSymbolicLink != true else { return nil }
+        let requested = Set(keys)
+        let entries = files.compactMap { url -> Entry? in
+            guard !Task.isCancelled, let v = try? url.resourceValues(forKeys:requested), v.isPackage != true, v.isSymbolicLink != true else { return nil }
             if v.isDirectory == true { return Entry(url:url.standardizedFileURL,folder:true) }
-            if v.isRegularFile == true && formats.contains(url.pathExtension.lowercased()) { return Entry(url:url.standardizedFileURL,folder:false) }
+            if v.isRegularFile == true && Kind(url) != nil { return Entry(url:url.standardizedFileURL,folder:false) }
             return nil
-        }.sorted { $0.folder == $1.folder ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : $0.folder }
+        }
+        guard sorted else {return entries}
+        return entries.sorted { $0.folder == $1.folder ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : $0.folder }
+    }
+    // Visit each directory once, including when roots overlap. Stop at the search limit.
+    static func walk(_ roots:[URL],sorted:Bool,visit:(Entry) throws -> Bool) rethrows -> Int {
+        var pending = Array(roots.reversed()), seen = Set<URL>()
+        var skipped = 0
+        while !Task.isCancelled,let folder = pending.popLast() {
+            guard seen.insert(folder).inserted else {continue}
+            guard let items = try? children(folder,sorted:sorted) else {skipped += 1; continue}
+            for entry in items {
+                if Task.isCancelled {return skipped}
+                if entry.folder {pending.append(entry.url)}
+                else if try !visit(entry) {return skipped}
+            }
+        }
+        return skipped
     }
 }
 
@@ -137,32 +213,90 @@ struct TreeListing {
     }
 }
 
+enum WorkspaceTab:Identifiable {
+    case file(Note)
+    case web(WebSession)
+
+    var id:UUID {
+        switch self {
+        case .file(let note): return note.id
+        case .web(let session): return session.id
+        }
+    }
+    var note:Note? {
+        if case .file(let note) = self {return note}
+        return nil
+    }
+}
+
 final class Library: ObservableObject {
     @Published var query = ""
     @Published var searchFocus:UUID?
     @Published private(set) var roots:[URL] = []
     private(set) var hasWorkspace = false
-    func contains(_ file:URL) -> Bool {
-        roots.contains {file.path.hasPrefix($0.path == "/" ? "/" : $0.path + "/")}
+    func root(for file:URL) -> URL? {
+        roots.filter {file == $0 || file.path.hasPrefix($0.path == "/" ? "/" : $0.path + "/")}
+            .max {$0.path.count < $1.path.count}
     }
+    func contains(_ file:URL) -> Bool {root(for:file) != nil}
     private var preferredFolder:URL? {
         if let file = current?.url, contains(file) {return file.deletingLastPathComponent()}
         return roots.last
     }
     @Published var generation = 0
-    @Published var notes:[Note] = []
-    @Published var current: Note? {
+    @Published private(set) var tabs:[WorkspaceTab] = []
+    var notes:[Note] {tabs.compactMap(\.note)}
+    private weak var lastDocument:Note?
+    var tabFrames:[UUID:CGRect] = [:]
+    @Published var pinned:Set<UUID> = []
+    @Published var favorites = (UserDefaults.standard.stringArray(forKey:"leafFavorites") ?? []).map {URL(fileURLWithPath:$0)} {
+        didSet {UserDefaults.standard.set(favorites.map {$0.path + ($0.hasDirectoryPath && $0.path != "/" ? "/" : "")},forKey:"leafFavorites")}
+    }
+    @Published var expanded:[URL:Set<URL>] = [:]
+    @Published var collapsed:Set<URL> = []
+    @Published var revealTarget:URL?
+    @Published var missing:[URL] = []
+    @Published var quickOpen = false
+    @Published var findFocus:UUID?
+    @Published var findStep = 0
+    @Published private(set) var closed:[(url:URL,source:UUID?)] = []
+    var positions = ReadingState.load()
+
+    @Published var selected:WorkspaceTab? {
         didSet {
-            current?.library = self
-            if hasWorkspace {UserDefaults.standard.set(current?.url.path,forKey:"selectedTab")}
+            if oldValue?.id != selected?.id {findFocus = nil}
+            guard let note = selected?.note else {return}
+            note.library = self
+            lastDocument = note
+            if hasWorkspace {UserDefaults.standard.set(note.url.path,forKey:"selectedTab")}
         }
+    }
+    var current:Note? {
+        get {selected?.note}
+        set {selected = newValue.map(WorkspaceTab.file)}
+    }
+    var browser:WebSession? {
+        if case .web(let session) = selected {return session}
+        return nil
+    }
+    // Keep the source preview mounted during a direct switch to its web tab.
+    var visibleDocument:Note? {
+        if let current {return current}
+        return browser?.sourceID == lastDocument?.id ? lastDocument : nil
+    }
+    func openWebLink(_ url:URL, from note:Note) {
+        guard current === note, note.kind == .html || note.kind == .md, WebSession.allows(url),
+              let index = tabs.firstIndex(where:{$0.id == note.id}) else {return}
+        let tab = WorkspaceTab.web(WebSession(url,sourceID:note.id))
+        tabs.insert(tab,at:max(pinned.count,index+1))
+        selected = tab
     }
     @Published var theme = LeafTheme(rawValue:UserDefaults.standard.string(forKey:"leafTheme") ?? "") ?? .system {
         didSet {UserDefaults.standard.set(theme.rawValue,forKey:"leafTheme")}
     }
     @Published var showThemes = false
-    @Published var browser:WebSession?
     @Published var outline = false
+    var showsOutline:Bool {outline && current?.kind.editable == true}
     @Published var sync = true
     private func rememberFolders() {
         hasWorkspace = true
@@ -192,14 +326,25 @@ final class Library: ObservableObject {
     }
     func removeFolder(_ folder:URL) {
         roots.removeAll {$0 == folder}
+        collapsed.remove(folder)
+        expanded.removeValue(forKey:folder)
         if roots.isEmpty {query = ""}
         rememberFolders()
     }
     func rememberTabs() {
+        let notes = self.notes
+        let paths = notes.map { $0.url.path }
+        for note in notes where note.kind.editable {positions[note.url.path] = ReadingState(note)}
+        ReadingState.store(&positions,open:Set(paths))
         guard hasWorkspace else {return}
         let defaults = UserDefaults.standard
-        defaults.set(notes.map { $0.url.path },forKey:"lastTabs")
-        defaults.set(current?.url.path,forKey:"selectedTab")
+        defaults.set(paths,forKey:"lastTabs")
+        defaults.set(notes.filter{pinned.contains($0.id)}.map{$0.url.path},forKey:"leafPinned")
+        defaults.set(collapsed.map(\.path),forKey:"leafCollapsed")
+        let folders = Dictionary(uniqueKeysWithValues:roots.map {($0.path,expanded[$0,default:[]].map(\.path))})
+        defaults.set(folders,forKey:"leafExpanded")
+        defaults.set(missing.map(\.path),forKey:"leafMissing")
+        defaults.set(lastDocument?.url.path,forKey:"selectedTab")
     }
     func restoreFolder() {
         let defaults = UserDefaults.standard
@@ -223,39 +368,67 @@ final class Library: ObservableObject {
             if !roots.contains(folder), (try? folder.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true,
                FileManager.default.isReadableFile(atPath:folder.path) {roots.append(folder)}
         }
-        if let paths = defaults.stringArray(forKey:"lastTabs") {
-            let selected = defaults.string(forKey:"selectedTab")
-            var seen = Set<URL>()
-            for path in paths {
-                let file = URL(fileURLWithPath:path).standardizedFileURL.resolvingSymlinksInPath()
-                guard seen.insert(file).inserted,formats.contains(file.pathExtension.lowercased()),
-                      (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true,
-                      let note = try? Note(file) else {continue}
-                notes.append(note)
-            }
-            current = notes.first(where:{$0.url.path == selected}) ?? notes.last
-        } else if let folder = roots.first, let name = defaults.string(forKey:"lastFile") {
-            let file = folder.appendingPathComponent(name).standardizedFileURL.resolvingSymlinksInPath()
-            if contains(file), (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true,
-               let note = try? Note(file) {notes.append(note); current = note}
+        let tree = defaults.dictionary(forKey:"leafExpanded") as? [String:[String]] ?? [:]
+        let shut = Set(defaults.stringArray(forKey:"leafCollapsed") ?? [])
+        for folder in roots {
+            if shut.contains(folder.path) {collapsed.insert(folder)}
+            expanded[folder] = Set((tree[folder.path] ?? []).map {URL(fileURLWithPath:$0,isDirectory:true)})
+        }
+        if let saved = defaults.stringArray(forKey:"lastTabs") {
+            let paths = saved + (defaults.stringArray(forKey:"leafMissing") ?? [])
+            load(paths.map {URL(fileURLWithPath:$0)},restoring:true)
+        } else if let folder = roots.first,let name = defaults.string(forKey:"lastFile") {
+            let url = folder.appendingPathComponent(name).standardizedFileURL.resolvingSymlinksInPath()
+            if contains(url) {load([url],restoring:true)}
         }
     }
     @Published var sidebar = true
-    @Published var zoom = 1.0
-    func open(_ url:URL) {
-        let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
-        if (try? resolved.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true {
-            addFolders([resolved])
-            return
+    func open(_ url:URL,sample:Bool = false) {open([url],sample:sample)}
+    func open(_ urls:[URL],sample:Bool = false) {
+        let oldCount = tabs.count
+        load(urls,restoring:false)
+        guard tabs.count > oldCount,let current else {return}
+        if hasWorkspace {rememberTabs()}
+        else {
+            roots = [current.url.deletingLastPathComponent()]
+            if !sample {rememberFolders()}
         }
-        if let note = notes.first(where:{$0.url == resolved}) { current = note; return }
-        do {
-            let note = try Note(resolved)
-            notes.append(note)
-            current = note
-            if roots.isEmpty && !hasWorkspace {roots = [resolved.deletingLastPathComponent()]}
-            rememberTabs()
-        } catch { showError(error) }
+    }
+    // All entry points use one document per canonical path and publish the batch once.
+    private func load(_ urls:[URL],restoring:Bool) {
+        var existing = Dictionary(uniqueKeysWithValues:notes.map {($0.url,$0)})
+        var folders:[URL] = [], added:[WorkspaceTab] = []
+        var last:Note?
+        for url in urls {
+            let file = url.standardizedFileURL.resolvingSymlinksInPath()
+            if let note = existing[file] {last = note;continue}
+            if !restoring && (try? file.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true {
+                folders.append(file)
+                continue
+            }
+            do {
+                let note = try Note(file)
+                positions[file.path]?.restore(note)
+                existing[file] = note
+                added.append(.file(note))
+                last = note
+            } catch {
+                if !restoring {showError(error)}
+                else if Kind(file) != nil && !missing.contains(file) {missing.append(file)}
+            }
+        }
+        if !folders.isEmpty {addFolders(folders)}
+        if !added.isEmpty {
+            missing.removeAll {existing[$0] != nil}
+            tabs.append(contentsOf:added)
+        }
+        if restoring {
+            let defaults = UserDefaults.standard
+            let pins = Set(defaults.stringArray(forKey:"leafPinned") ?? [])
+            pinned = Set(notes.filter {pins.contains($0.url.path)}.map(\.id))
+            let path = defaults.string(forKey:"selectedTab")
+            current = notes.first {$0.url.path == path} ?? notes.last
+        } else if let last {current = last}
     }
     func choose(_ folder:Bool) {
         let panel = NSOpenPanel()
@@ -265,22 +438,23 @@ final class Library: ObservableObject {
         panel.directoryURL = folder ? roots.last?.deletingLastPathComponent() : preferredFolder
         panel.prompt = folder ? "添加文件夹":"打开"
         guard panel.runModal() == .OK else {return}
-        if folder {addFolders(panel.urls)} else {panel.urls.forEach(open)}
+        if folder {addFolders(panel.urls)} else {open(panel.urls)}
     }
     func create(_ copy:Note? = nil) {
+        guard copy?.kind.editable != false else {return}
         let panel = NSSavePanel()
         panel.nameFieldStringValue = copy.map { $0.url.deletingPathExtension().lastPathComponent + " 副本." + $0.url.pathExtension } ?? "未命名.md"
         panel.directoryURL = preferredFolder
         panel.isExtensionHidden = false
         panel.canSelectHiddenExtension = true
-        panel.message = "使用 .md、.html 或 .txt 扩展名"
+        panel.message = "使用 .md、.html、.txt、.csv、.json 等文本扩展名"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            guard formats.contains(url.pathExtension.lowercased()) else { throw problem("请使用 .md、.html 或 .txt 文件名。") }
+            guard Kind(url)?.editable == true else {throw problem("请使用 Leaf 可编辑的文本扩展名。")}
             try (copy?.encoded() ?? Data()).write(to:url,options:.withoutOverwriting)
             generation += 1
             open(url)
-            current?.mode = .edit
+            if current?.url == url.standardizedFileURL.resolvingSymlinksInPath() {current?.mode = .edit}
         } catch { showError(error) }
     }
     @discardableResult func save(_ note:Note) -> Bool {
@@ -295,10 +469,61 @@ final class Library: ObservableObject {
         default: return false
         }
     }
-    func close(_ note:Note) {
-        guard let index = notes.firstIndex(where:{$0 === note}), confirm(note) else { return }
-        notes.remove(at:index)
-        if current === note { current = notes.isEmpty ? nil : notes[min(index,notes.count-1)] }
+    func close(_ tab:WorkspaceTab) {closeTabs([tab])}
+    func closeOthers(_ tab:WorkspaceTab,rightOnly:Bool) {
+        guard let i = tabs.firstIndex(where:{$0.id == tab.id}) else {return}
+        let others = tabs.dropFirst(rightOnly ? i+1 : 0).filter {$0.id != tab.id && !pinned.contains($0.id)}
+        closeTabs(others.reversed(),keeping:tab)
+    }
+    private func closeTabs(_ closing:[WorkspaceTab],keeping:WorkspaceTab? = nil) {
+        let ids = Set(closing.map(\.id))
+        guard !ids.isEmpty,ids.isSubset(of:Set(tabs.map(\.id))) else {return}
+        // Confirm the whole batch before discarding any document or web session.
+        let previous = selected
+        let opener = browser?.sourceID
+        guard closing.compactMap(\.note).allSatisfy(confirm) else {return}
+        let index = tabs.firstIndex {$0.id == previous?.id} ?? 0
+        for tab in closing {
+            switch tab {
+            case .file(let note):
+                if note.kind.editable {positions[note.url.path] = ReadingState(note)}
+                closed.append((note.url,nil))
+            case .web(let session):
+                closed.append((session.address,session.sourceID))
+                session.close()
+            }
+            tabFrames.removeValue(forKey:tab.id)
+        }
+        if closed.count > 30 {closed.removeFirst(closed.count-30)}
+        pinned.subtract(ids)
+        tabs.removeAll {ids.contains($0.id)}
+        selected = keeping ?? tabs.first {$0.id == previous?.id} ?? tabs.first {$0.id == opener}
+            ?? (tabs.isEmpty ? nil : tabs[min(index,tabs.count-1)])
+        if let lastDocument,ids.contains(lastDocument.id) {self.lastDocument = notes.last}
+        rememberTabs()
+    }
+    func reopen() {
+        guard let (url,source) = closed.popLast() else {return}
+        if url.isFileURL {open(url)}
+        else if let source, WebSession.allows(url) {
+            let tab = WorkspaceTab.web(WebSession(url,sourceID:source))
+            tabs.append(tab)
+            selected = tab
+        }
+    }
+    func pin(_ tab:WorkspaceTab) {
+        guard let i = tabs.firstIndex(where:{$0.id == tab.id}) else {return}
+        tabs.remove(at:i)
+        if pinned.remove(tab.id) == nil {pinned.insert(tab.id); tabs.insert(tab,at:0)}
+        else {tabs.insert(tab,at:pinned.count)}
+        rememberTabs()
+    }
+    func moveTab(_ id:UUID, onto target:UUID) {
+        guard id != target, let from = tabs.firstIndex(where:{$0.id == id}),
+              let to = tabs.firstIndex(where:{$0.id == target}) else {return}
+        let destination = pinned.contains(id) ? min(to,pinned.count-1) : max(to,pinned.count)
+        let tab = tabs.remove(at:from)
+        tabs.insert(tab,at:destination)
         rememberTabs()
     }
     func trust(_ n:Note) {

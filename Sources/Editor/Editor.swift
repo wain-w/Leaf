@@ -138,7 +138,7 @@ struct Editor:NSViewRepresentable {
             } else {
                 handler.move(to:note.editOffset.y)
             }
-            editor.window?.makeFirstResponder(editor)
+            if note.library?.findFocus == nil {editor.window?.makeFirstResponder(editor)}
             handler.initialized = true
             handler.revealSearch()
             if note.navigation.linked {handler.scrolled()}

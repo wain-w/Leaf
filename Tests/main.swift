@@ -32,13 +32,18 @@ let suites: [(String,(URL) throws -> Void)] = [
     ("Files & Quick Look",fileTests),
     ("Local resources",renderTests),
     ("Editor & navigation",editorTests),
-    ("Search, links & diagrams",workspaceTests)
+    ("Search, links & diagrams",workspaceTests),
+    ("Reading workspace",readingTests)
 ]
 let fm = FileManager.default
 let scratch = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+func resetTestDefaults() {
+    for key in ["leafFolders","lastFile","lastFolder","lastFolderPath","lastTabs","selectedTab","leafTheme","leafReading","leafPinned","leafFavorites","leafCollapsed","leafExpanded","leafMissing"] { UserDefaults.standard.removeObject(forKey:key) }
+}
+resetTestDefaults()
 defer {
     try? fm.removeItem(at:scratch)
-    for key in ["leafFolders","lastFile","lastFolder","lastFolderPath","lastTabs","selectedTab","leafTheme"] { UserDefaults.standard.removeObject(forKey:key) }
+    resetTestDefaults()
 }
 for (label, suite) in suites {
     let folder = scratch.appendingPathComponent(label,isDirectory:true)

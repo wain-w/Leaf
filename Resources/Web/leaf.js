@@ -9,40 +9,63 @@ const LeafPage = (() => {
         window.webkit.messageHandlers.documentLink.postMessage(raw);
     },true);
 
-    // Adjust only a centered page shell, never the nested cards or text columns.
-    // A constructed sheet keeps the original DOM intact for incremental updates.
-    let sheet;
+    // Keep width overrides out of the document so switching back restores its exact CSS.
+    let sheet, markdown;
     function layout() {
-        sheet.replaceSync('');
-        const body = document.body;
-        const candidates = [body, ...body.children].filter(el =>
-            el.matches('body,main,article,div') && el.offsetWidth >= 300);
-        for (const el of candidates) {
-            const box = el.getBoundingClientRect();
-            if (box.left < 28 || Math.abs(innerWidth-box.right-box.left) > 3) continue;
-            const style = getComputedStyle(el);
-            if (style.position !== 'static' && style.position !== 'relative') continue;
-            if (el !== body && !el.matches('main,article,.container,.wrapper,.wrap,.page,#app,#content') &&
-                candidates.length !== 2) continue;
-            const selector = el === body ? 'body' : 'body > :nth-child(' +
-                ([...body.children].indexOf(el)+1) + ')';
-            const gap = Math.max(0, 18 - parseFloat(style.paddingLeft));
-            sheet.replaceSync(selector + '{width:auto!important;max-width:none!important;' +
-                'margin-inline:' + gap + 'px!important}');
-            break;
+        if (markdown) {
+            sheet.replaceSync('article[data-leaf]{max-width:none;padding-inline:clamp(14px,2vw,28px)}');
+            return;
         }
+        sheet.replaceSync('');
+        const width = document.documentElement.clientWidth || innerWidth;
+        const gutter = Math.max(14, Math.min(28, Math.round(width * .02)));
+        const shells = 'main,article,[role="main"],#app,#root,#content,.container,.wrapper,.wrap,.page,.content,.markdown-body,.prose,.post-content,.article-content';
+        // Measure each shell after widening its parent. A previously hidden max-width
+        // can become the limiting width once the outer wrapper fills the window.
+        function widen(el, selector, inset, depth) {
+            const box = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            if (!box.width || !['static','relative'].includes(style.position)) return;
+            const overflow = box.width > width - 2 * inset + 1 && Math.abs(box.left - inset) < 3;
+            if (!overflow && Math.abs(box.left + box.right - width) > 4) return;
+            const left = parseFloat(style.paddingLeft), right = parseFloat(style.paddingRight);
+            if (Math.abs(left - right) > 4) return;
+            let edge = box.left + left;
+            if (overflow || edge > 30) {
+                const pad = Math.max(0, (edge > 30 && left >= 16 && left <= 28 ? left : gutter) - inset);
+                sheet.insertRule(selector + '{box-sizing:border-box!important;width:100%!important;' +
+                    'min-width:0!important;max-width:none!important;margin-inline:0!important;' +
+                    'padding-inline:' + pad + 'px!important}');
+                edge = inset + pad;
+            }
+            if (depth >= 5 || el.childElementCount > 64) return;
+            const children = [...el.children].filter(child =>
+                child.matches(shells + ',div,section,aside,nav,header,footer') && child.offsetWidth);
+            // Don't treat an individual card in a list or a grid as the page.
+            const manyArticles = children.filter(child => child.matches('article')).length > 1;
+            for (const child of children) {
+                if (child.matches('.card,aside,nav') || (manyArticles && child.matches('article'))) continue;
+                const soleWrapper = children.length === 1 && child.matches('div,section') &&
+                    (depth === 0 || el.matches('#app,#root') || (child.childElementCount <= 64 && [...child.children].some(c => c.matches(shells))));
+                if (!soleWrapper && !child.matches(shells)) continue;
+                const index = Array.prototype.indexOf.call(el.children, child) + 1;
+                widen(child, selector + ' > :nth-child(' + index + ')', edge, depth + 1);
+            }
+        }
+        if (document.body) widen(document.body, 'body', 0, 0);
     }
-    function fit(enabled) {
+    function fit(enabled, isMarkdown) {
         if (sheet) {
             removeEventListener('resize',layout);
             document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
             sheet = null;
         }
+        markdown = isMarkdown;
         if (enabled) {
             sheet = new CSSStyleSheet();
             document.adoptedStyleSheets = [...document.adoptedStyleSheets,sheet];
             layout();
-            addEventListener('resize',layout);
+            if (!markdown) addEventListener('resize',layout);
         }
     }
 
@@ -86,7 +109,7 @@ const LeafPage = (() => {
         if (!fresh.head.isEqualNode(document.head) || fresh.compatMode !== document.compatMode) return false;
         const x=scrollX, y=scrollY;
         reconcile(document.documentElement,fresh.documentElement);
-        if (sheet) layout();
+        if (sheet && !markdown) layout();
         LeafScroll.update(headings,count);
         window.scrollTo({left:x,top:y,behavior:'instant'});
         return true;

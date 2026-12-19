@@ -23,18 +23,64 @@ func markdown(_ source:String, positions:Bool) throws -> String {
     return String(decoding:data,as:UTF8.self)
 }
 
+// Preserve literal cell text, including leading zeros, quoted line breaks and escaped quotes.
+// Fall back to the complete source for unfinished edits or oversized tables.
+private func tableHTML(_ source:String, separator:Character) -> String? {
+    guard !source.isEmpty, source.utf8.count <= 2_000_000 else {return nil}
+    var html = "<table>", tag = "th", field = ""
+    var quoted = false, closed = false, startRow = true, cells = 0
+    func appendField() {
+        if startRow {html += "<tr>"; startRow = false}
+        html += "<\(tag)>\(escape(field))</\(tag)>"
+        cells += 1
+        field = ""
+        closed = false
+    }
+    for c in source {
+        guard cells < 20_000 else {return nil}
+        if quoted {
+            if c == "\"" {quoted = false; closed = true}
+            else {field.append(c)}
+        } else if c == separator {
+            appendField()
+        } else if c == "\n" || c == "\r" || c == "\r\n" {
+            appendField()
+            html += "</tr>"
+            startRow = true
+            tag = "td"
+        } else if c == "\"" && (field.isEmpty || closed) {
+            if closed {field.append(c)}
+            quoted = true
+            closed = false
+        } else {
+            guard !closed else {return nil}
+            field.append(c)
+        }
+    }
+    guard !quoted else {return nil}
+    if !startRow || !field.isEmpty || closed {appendField(); html += "</tr>"}
+    return html + "</table>"
+}
+
 func page(_ source:String, _ kind:Kind, positions:Bool = false) -> String {
     if kind == .html { return source }
-    let plain = "<div class='plain'>\(escape(source))</div>"
-    var body = plain
-    if kind == .md {
+    var plain:String {"<div class='plain'>\(escape(source))</div>"}
+    let body:String
+    var extraStyle = ""
+    if kind == .csv || kind == .tsv {
+        body = tableHTML(source,separator:kind == .csv ? "," : "\t") ?? plain
+        extraStyle = "article{max-width:none;padding:20px} table{margin:0} th,td{white-space:pre-wrap;min-width:5em;max-width:36em;vertical-align:top}"
+    } else if kind == .code {
+        body = plain
+        extraStyle = "article{max-width:none;padding:24px} .plain{font:14px/1.7 ui-monospace,Menlo,monospace}"
+    } else if kind == .md {
         do {
             body = try markdown(source,positions:positions)
                 .replacingOccurrences(of:"<pre class=\"mermaid\"",with:"<pre class=\"leaf-diagram\"")
         }
         catch { body = "<blockquote>\(escape(error.localizedDescription))</blockquote>" + plain }
-    }
-    return "<!doctype html><meta charset='utf-8'><style>\(css)</style><article data-leaf>\(body)</article>"
+    } else {body = plain}
+    return "<!doctype html><meta charset='utf-8'><style>\(css)\(extraStyle)</style><article data-leaf>\(body)</article>"
 }
 
 // Give each document an isolated origin. Only serve local assets within its directory.
@@ -47,7 +93,7 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
     var sourcePositions = false
     var offset:Double = 0
     var ready = false
-    var rendered:String?
+    private var rendered:Int?
     var js = false
     var revision = 0
     var mermaidLoaded = false
@@ -98,11 +144,7 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
         decisionHandler(.cancel)
         guard action.navigationType == .linkActivated, action.sourceFrame.isMainFrame,
               action.targetFrame?.isMainFrame != false, WebSession.allows(url) else {return}
-        if note.kind == .html {
-            note.library?.openWebLink(url,from:note)
-        } else if ask("在默认浏览器中打开链接？",url.absoluteString,["打开","取消"]) == 0 {
-            NSWorkspace.shared.open(url)
-        }
+        note.library?.openWebLink(url,from:note)
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
         ready = true
@@ -136,22 +178,22 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
         web?.callAsyncJavaScript("LeafPage.theme(rules)",arguments:["rules":palette.cssRules],in:nil,in:.defaultClient,completionHandler:nil)
     }
     private func applyWidth() {
-        guard note.kind == .html, ready, fitted != note.fitHTML else {return}
-        fitted = note.fitHTML
-        run("LeafPage.fit(\(note.fitHTML))")
+        guard note.kind == .html || note.kind == .md, ready, fitted != note.fitWidth else {return}
+        fitted = note.fitWidth
+        run("LeafPage.fit(\(note.fitWidth),\(note.kind == .md))")
     }
     func render(_ view:WKWebView) {
         applyWidth()
         let source = note.text, kind = note.kind
         let positions = kind == .md && note.mode == .split
-        guard sourcePositions != positions || rendered?.utf8.elementsEqual(source.utf8) != true || js != note.interactive else { return }
+        guard sourcePositions != positions || rendered != note.revision || js != note.interactive else { return }
         if let target = note.navigation.resumePreview {
             pending = target
             note.navigation.resumePreview = nil
         }
         sourcePositions = positions
         let first = rendered == nil
-        rendered = source
+        rendered = note.revision
         js = note.interactive
         revision += 1
         let version = revision
@@ -224,7 +266,9 @@ struct Preview: NSViewRepresentable {
         view.navigationDelegate = nil
         if coordinator.ready {
             view.evaluateJavaScript("window.scrollY") { value,_ in
-                if let y = value as? Double { coordinator.note.readOffset = y }
+                guard let y = value as? Double, let current = coordinator.note.navigation.preview,
+                      current === coordinator,abs(y-coordinator.note.readOffset) > 1.5 else {return}
+                coordinator.note.readOffset = y
             }
         }
     }

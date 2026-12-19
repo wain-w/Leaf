@@ -99,11 +99,13 @@ final class Navigation:ObservableObject {
 // Only Leaf's isolated WebKit world receives this bridge, even on interactive HTML pages.
 let scrollScript = #"""
 const LeafScroll = (() => {
-    let points = [], titles = [], headings = [], ignoreY = -1;
+    let points = [], titles = [], headings = [], offsets = [], ignoreY = -1;
     const top = el => el.getBoundingClientRect().top + scrollY;
     const limit = () => Math.max(0,document.documentElement.scrollHeight - innerHeight);
     function build() {
         headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+        // Measure once per layout, never once per heading on every scroll event.
+        offsets = headings.map(top);
         let anchors = [];
         if (document.querySelector('article[data-leaf]')) {
             for (const el of document.querySelectorAll('article[data-leaf] > [data-pos], article[data-leaf] li > div[data-pos]')) {
@@ -111,8 +113,8 @@ const LeafScroll = (() => {
                 if (match) anchors.push([Number(match[1])-1,top(el)-20]);
             }
         }
-        if (!anchors.length) headings.forEach((el,i) => {
-            if (i < titles.length) anchors.push([titles[i],top(el)-20]);
+        if (!anchors.length) offsets.forEach((y,i) => {
+            if (i < titles.length) anchors.push([titles[i],y-20]);
         });
         points = [[0,0]];
         for (const [line,y] of anchors) {
@@ -124,34 +126,40 @@ const LeafScroll = (() => {
     }
     function map(value,axis) {
         if (points.length < 2) return -1;
-        let i = 1;
-        while (i < points.length-1 && points[i][axis] < value) i++;
-        const a=points[i-1], b=points[i];
+        let lo=0, hi=points.length-1;
+        while (hi-lo>1) {
+            const mid=(lo+hi)>>1;
+            if (points[mid][axis]<value) lo=mid; else hi=mid;
+        }
+        const a=points[lo], b=points[hi];
         return a[1-axis]+(value-a[axis])*(b[1-axis]-a[1-axis])/Math.max(1,b[axis]-a[axis]);
     }
-    function move(y) {
+    function move(y, restoring=false) {
         window.scrollTo({top:Math.max(0,y),behavior:'instant'});
         ignoreY = window.scrollY;
+        // Keep the original bookmark: page zoom can round a restored position down.
+        if (!restoring) window.webkit.messageHandlers.position.postMessage([ignoreY]);
     }
     function follow(line,progress) {
         const y = map(line,0);
         move(y<0 || progress<=0 || progress>=0.9999 ? limit()*progress : y);
     }
+    function active() {
+        const limit = scrollY+28;
+        return Math.max(0,offsets.findLastIndex(y=>y<=limit));
+    }
     function report() {
         if (Math.abs(scrollY-ignoreY)<0.75) return;
         ignoreY = -1;
-        let current=0;
-        for (let i=0;i<headings.length;i++) {
-            if (top(headings[i])<=scrollY+28) current=i;
-        }
         const y=Math.max(0,scrollY);
         const progress = limit() ? Math.min(1,y/limit()) : 0;
-        window.webkit.messageHandlers.position.postMessage([map(y,1),progress,current,y]);
+        window.webkit.messageHandlers.position.postMessage([map(y,1),progress,active(),y]);
     }
     let lines=0;
     return {
         start(sourceLines,count,offset) {
-            titles=sourceLines; lines=count; build(); move(offset);
+            titles=sourceLines; lines=count; build(); move(offset,true);
+            if (offset>0) window.webkit.messageHandlers.position.postMessage([offset,active()]);
             addEventListener('scroll',()=>report(),{passive:true});
             new ResizeObserver(build).observe(document.body);
             addEventListener('resize',build);
@@ -174,7 +182,14 @@ extension LocalPage:WKScriptMessageHandler {
             note.library?.follow(raw,from:note)
             return
         }
-        guard let values = message.body as? [Double],values.count == 4,values.allSatisfy(\.isFinite) else {return}
+        guard let values = message.body as? [Double],values.allSatisfy(\.isFinite) else {return}
+        // Programmatic scrolling must update the bookmark without echoing into the editor.
+        if values.count == 1 || values.count == 2 {
+            note.readOffset = values[0]
+            if values.count == 2 && !note.navigation.linked {note.navigation.active = Int(values[1])}
+            return
+        }
+        guard values.count == 4 else {return}
         note.readOffset = values[3]
         let active = Int(values[2])
         if active != note.navigation.active {note.navigation.active = active}

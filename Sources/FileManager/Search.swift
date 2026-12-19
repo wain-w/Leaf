@@ -1,5 +1,14 @@
 import SwiftUI
 
+// A cancelled view must stop the scan and never publish stale results.
+func readInBackground<T:Sendable>(_ work:@escaping @Sendable () throws -> T) async throws -> T {
+    try Task.checkCancellation()
+    let task = Task.detached(priority:.userInitiated) {try work()}
+    let value = try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})
+    try Task.checkCancellation()
+    return value
+}
+
 struct SearchHit:Identifiable {
     let url:URL
     let range:NSRange
@@ -11,46 +20,42 @@ struct SearchHit:Identifiable {
 struct Matches {
     var hits:[SearchHit] = []
     var skipped = 0
-    var limited = false
+    var limited:Bool {hits.count >= 500}
     static func scan(roots:[URL],query:String,drafts:[URL:String]) throws -> Matches {
         var result = Matches()
         guard !query.isEmpty else {return result}
-        var folders = Array(roots.reversed())
-        var visited = Set<URL>()
-        while let folder = folders.popLast() {
-            try Task.checkCancellation()
-            guard visited.insert(folder).inserted else {continue}
-            guard let items = try? Entry.children(folder) else {result.skipped += 1; continue}
-            for file in items {
-                try Task.checkCancellation()
-                if file.folder {folders.append(file.url);continue}
-                try autoreleasepool {
-                    guard let source = drafts[file.url] ?? (try? String(contentsOf:file.url,encoding:.utf8)) else {
-                        result.skipped += 1; return
-                    }
-                    let text = source as NSString
-                    var found = false, start = 0, line = 1
-                    while start < text.length {
-                        try Task.checkCancellation()
-                        let range = text.range(of:query,options:.caseInsensitive,range:NSRange(location:start,length:text.length-start))
-                        if range.location == NSNotFound {break}
-                        found = true
-                        line += text.substring(with:NSRange(location:start,length:range.location-start)).utf8.filter{$0 == 10}.count
-                        let first = max(range.location-18,0)
-                        let end = min(text.length,NSMaxRange(range)+32)
-                        let snippet = text.substring(with:text.rangeOfComposedCharacterSequences(for:NSRange(location:first,length:end-first)))
-                            .replacingOccurrences(of:"\n",with:" ").trimmingCharacters(in:.whitespaces)
-                        result.hits.append(SearchHit(url:file.url,range:range,line:line,snippet:snippet))
-                        if result.hits.count >= 500 {result.limited = true;return}
-                        start = NSMaxRange(range)
-                    }
-                    if !found && file.name.localizedCaseInsensitiveContains(query) {
-                        result.hits.append(SearchHit(url:file.url,range:NSRange(location:NSNotFound,length:0),line:0,snippet:"文件名匹配"))
-                    }
+        let skipped = try Entry.walk(roots,sorted:true) {file in
+            try autoreleasepool {
+                let nameMatches = file.name.localizedCaseInsensitiveContains(query)
+                func matchName() {
+                    if nameMatches {result.hits.append(SearchHit(url:file.url,range:NSRange(location:NSNotFound,length:0),line:0,snippet:"文件名匹配"))}
                 }
-                if result.limited || result.hits.count >= 500 {result.limited = true;return result}
+                guard Kind(file.url)?.editable == true else {matchName(); return}
+                guard let source = drafts[file.url] ?? (try? Note.decode(Data(contentsOf:file.url),file.url).text) else {
+                    matchName(); result.skipped += 1; return
+                }
+                let text = source as NSString
+                var found = false, start = 0, line = 1
+                while start < text.length {
+                    try Task.checkCancellation()
+                    let range = text.range(of:query,options:.caseInsensitive,range:NSRange(location:start,length:text.length-start))
+                    if range.location == NSNotFound {break}
+                    found = true
+                    line += text.substring(with:NSRange(location:start,length:range.location-start)).utf8.reduce(0) {$1 == 10 ? $0+1 : $0}
+                    let first = max(range.location-18,0)
+                    let end = min(text.length,NSMaxRange(range)+32)
+                    let snippet = text.substring(with:text.rangeOfComposedCharacterSequences(for:NSRange(location:first,length:end-first)))
+                        .replacingOccurrences(of:"\n",with:" ").trimmingCharacters(in:.whitespaces)
+                    result.hits.append(SearchHit(url:file.url,range:range,line:line,snippet:snippet))
+                    if result.limited {return}
+                    start = NSMaxRange(range)
+                }
+                if !found {matchName()}
             }
+            return !result.limited
         }
+        try Task.checkCancellation()
+        result.skipped += skipped
         return result
     }
 }
@@ -82,10 +87,7 @@ struct FolderSearch:View {
                     try await Task.sleep(for:.milliseconds(190))
                     let roots = lib.roots
                     let drafts = Dictionary(uniqueKeysWithValues:lib.notes.map{($0.url,$0.text)})
-                    let worker = Task.detached(priority:.userInitiated){try Matches.scan(roots:roots,query:key,drafts:drafts)}
-                    let result = try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
-                    try Task.checkCancellation()
-                    matches = result
+                    matches = try await readInBackground {try Matches.scan(roots:roots,query:key,drafts:drafts)}
                     searching = false
                 } catch {if !Task.isCancelled {searching = false}}
             }
@@ -123,7 +125,7 @@ struct FolderSearch:View {
 extension Library {
     func visit(_ hit:SearchHit) {
         open(hit.url)
-        guard let n = current,n.url == hit.url, hit.line > 0 else {return}
+        guard let n = current,n.url == hit.url, n.kind.editable, hit.line > 0 else {return}
         let query = query.trimmingCharacters(in:.whitespacesAndNewlines)
         let text = n.text as NSString
         var range = hit.range

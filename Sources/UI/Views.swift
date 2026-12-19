@@ -23,7 +23,8 @@ struct Tree:View {
         let expanded:Set<URL>
     }
     @State private var listing = TreeListing()
-    @State private var expanded:Set<URL> = []
+    let proxy:ScrollViewProxy
+    private var expanded:Set<URL> {lib.expanded[folder] ?? []}
     var body:some View {
         let key = LoadKey(generation:lib.generation,expanded:expanded)
         // Nesting lazy stacks here makes SwiftUI estimate heights for entire subtrees.
@@ -38,15 +39,15 @@ struct Tree:View {
                 Button {
                     if item.folder {
                         if open {
-                            expanded = expanded.filter { $0 != item.url && !$0.path.hasPrefix(item.url.path + "/") }
-                        } else { expanded.insert(item.url) }
+                            lib.expanded[folder] = expanded.filter { $0 != item.url && !$0.path.hasPrefix(item.url.path + "/") }
+                        } else { lib.expanded[folder,default:[]].insert(item.url) }
                     } else { lib.open(item.url) }
                 } label: {
                     HStack(spacing:7) {
                         if item.folder {
                             Image(systemName:open ? "chevron.down":"chevron.right").font(.system(size:9,weight:.semibold)).frame(width:8)
                         }
-                        Image(systemName:item.folder ? "folder" : Kind(item.url).icon).frame(width:16)
+                        Image(systemName:item.folder ? "folder" : (Kind(item.url)?.icon ?? "doc")).frame(width:16)
                             .foregroundStyle(active ? colors.tint : .secondary)
                         Text(item.name).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength:0)
@@ -58,37 +59,96 @@ struct Tree:View {
                     .background(active ? colors.tint.opacity(0.13):.clear,in:RoundedRectangle(cornerRadius:7))
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.name)
+                    .contextMenu {FavoriteAction(lib:lib,url:item.url)}
             }
         }.task(id:key) {
-            let worker = Task.detached(priority:.userInitiated) { [folder,previous = listing] in
+            guard let result = try? await readInBackground({ [folder,previous = listing] in
                 TreeListing(root:folder,expanded:key.expanded,generation:key.generation,previous:previous)
+            }) else {return}
+            listing = result
+            if let url = lib.revealTarget, url == folder || result.rows.contains(where:{$0.id == url}) {
+                DispatchQueue.main.async {
+                    guard lib.revealTarget == url else {return}
+                    proxy.scrollTo(url,anchor:.center)
+                    lib.revealTarget = nil
+                }
             }
-            let result = await withTaskCancellationHandler(operation:{await worker.value},onCancel:{worker.cancel()})
-            if !Task.isCancelled {listing = result}
         }
     }
 }
 
-struct Tab:View {
+private struct TabLabel:View {
     @Environment(\.leafPalette) private var colors
     @ObservedObject var lib:Library
-    @ObservedObject var note:Note
+    let tab:WorkspaceTab
+    let icon:String
+    let title:String
+    let detail:String
+    let dirty:Bool
+    @GestureState private var shift:CGFloat = 0
     @State private var hover = false
     var body:some View {
-        let active = lib.current === note
+        let active = lib.selected?.id == tab.id
         HStack(spacing:8) {
-            Image(systemName:note.kind.icon).foregroundStyle(active ? colors.tint : .secondary)
-            Text(note.name).lineLimit(1).truncationMode(.middle).font(.system(size:12,weight:active ? .medium:.regular))
-            Button { lib.close(note) } label:{
-                Image(systemName:note.dirty && !hover ? "circle.fill":"xmark").font(.system(size:9,weight:.bold))
-                    .foregroundStyle(note.dirty ? colors.tint : .secondary).frame(width:15,height:18).contentShape(Rectangle())
+            Image(systemName:lib.pinned.contains(tab.id) ? "pin.fill" : icon).foregroundStyle(active ? colors.tint : .secondary)
+            Text(title).lineLimit(1).truncationMode(.middle).font(.system(size:12,weight:active ? .medium:.regular))
+            Button { lib.close(tab) } label:{
+                Image(systemName:dirty && !hover ? "circle.fill":"xmark").font(.system(size:9,weight:.bold))
+                    .foregroundStyle(dirty ? colors.tint : .secondary).frame(width:15,height:18).contentShape(Rectangle())
             }.buttonStyle(.plain).help("关闭标签页")
         }.padding(.horizontal,12).frame(maxWidth:255).frame(height:36)
             .background(active ? colors.page : hover ? colors.page.opacity(0.5):.clear)
             .overlay(alignment:.top){ if active {colors.tint.frame(height:2)} }
             .overlay(alignment:.trailing){Divider()}
-            .contentShape(Rectangle()).onTapGesture {lib.current = note}.onHover {hover = $0}
-            .help(note.url.path)
+            .contentShape(Rectangle()).onTapGesture {lib.selected = tab}.onHover {hover = $0}
+            .help(detail)
+            .contextMenu {
+                Button(lib.pinned.contains(tab.id) ? "取消固定" : "固定标签页"){lib.pin(tab)}
+                if let note = tab.note {
+                    FavoriteAction(lib:lib,url:note.url)
+                    Divider()
+                    Button("复制文件路径"){
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(note.url.path,forType:.string)
+                    }
+                    Button("在文件树中定位"){lib.locate(note.url)}
+                    Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([note.url])}
+                }
+                Divider()
+                Button("关闭标签页"){lib.close(tab)}
+                Button("关闭其他标签页"){lib.closeOthers(tab,rightOnly:false)}
+                    .disabled(!lib.tabs.contains {$0.id != tab.id && !lib.pinned.contains($0.id)})
+                Button("关闭右侧标签页"){lib.closeOthers(tab,rightOnly:true)}
+                    .disabled(lib.tabs.last?.id == tab.id || lib.pinned.count == lib.tabs.count)
+                Button("重新打开关闭的标签页"){lib.reopen()}.disabled(lib.closed.isEmpty)
+            }
+            .offset(x:shift)
+            .onGeometryChange(for:CGRect.self) {$0.frame(in:.named("tabStrip"))} action:{lib.tabFrames[tab.id] = $0}
+            .gesture(DragGesture(minimumDistance:5,coordinateSpace:.named("tabStrip"))
+                .updating($shift) {value,offset,_ in offset = value.translation.width}
+                .onEnded {value in
+                    guard let target = lib.tabFrames.min(by:{
+                        abs($0.value.midX-value.location.x) < abs($1.value.midX-value.location.x)
+                    }) else {return}
+                    lib.moveTab(tab.id,onto:target.key)
+                })
+    }
+}
+
+private struct FileTab:View {
+    let lib:Library
+    @ObservedObject var note:Note
+    var body:some View {
+        TabLabel(lib:lib,tab:.file(note),icon:note.kind.icon,title:note.name,detail:note.url.path,dirty:note.dirty)
+    }
+}
+
+private struct WebTab:View {
+    let lib:Library
+    @ObservedObject var session:WebSession
+    var body:some View {
+        let title = session.title.isEmpty ? session.address.host ?? "网页" : session.title
+        TabLabel(lib:lib,tab:.web(session),icon:"globe",title:title,detail:session.address.absoluteString,dirty:false)
     }
 }
 
@@ -126,32 +186,34 @@ struct Document:View {
     var body:some View {
         VStack(spacing:0) {
             HStack(spacing:0) {
-                if note.mode != .read { Editor(note:note,zoom:lib.zoom,live:note.live).id(note.live).frame(minWidth:180,idealWidth:350,maxWidth:.infinity) }
+                if note.mode != .read { Editor(note:note,zoom:note.zoom,live:note.live).id(note.live).frame(minWidth:180,idealWidth:350,maxWidth:.infinity) }
                 if note.mode == .split { Divider() }
-                if note.mode == .read || note.mode == .split { Preview(note:note,zoom:lib.zoom).id(note.interactive).frame(minWidth:180,idealWidth:350,maxWidth:.infinity) }
+                if note.mode == .read || note.mode == .split { Preview(note:note,zoom:note.zoom).id(note.interactive).frame(minWidth:180,idealWidth:350,maxWidth:.infinity) }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .onChange(of:note.mode) {lib.findFocus = nil}
             .onChange(of:lib.sync && note.mode == .split,initial:true) { _,linked in
                 note.navigation.linked = linked
                 if linked {note.navigation.editor?.scrolled()}
             }
             Divider()
             HStack(spacing:12) {
-                Text(note.kind.rawValue).foregroundStyle(colors.tint).fontWeight(.medium)
-                if note.kind == .html && note.mode != .edit {
-                    Button { note.fitHTML.toggle() } label: {
-                        Label(note.fitHTML ? "适宽" : "原版",systemImage:"arrow.left.and.right")
-                    }.foregroundStyle(note.fitHTML ? colors.tint : .secondary)
-                        .help(note.fitHTML ? "恢复 HTML 原始宽度" : "适应预览宽度")
+                Text(note.formatName).foregroundStyle(colors.tint).fontWeight(.medium)
+                if (note.kind == .html || note.kind == .md) && (note.mode == .read || note.mode == .split) {
+                    let original = note.kind == .html ? "原版" : "窄栏"
+                    Button { note.fitWidth.toggle() } label: {
+                        Label(note.fitWidth ? "适宽" : original,systemImage:"arrow.left.and.right")
+                    }.foregroundStyle(note.fitWidth ? colors.tint : .secondary)
+                        .help(note.fitWidth ? (note.kind == .html ? "恢复 HTML 原始宽度" : "切换到窄栏阅读") : "适应预览宽度")
                 }
                 Text("UTF-8")
-                Text("\(note.text.count) 字符")
+                Text("\(note.characterCount) 字符")
                 if note.live {Text("光标所在段落显示标记").lineLimit(1)}
                 if note.mode == .split { Text(lib.sync ? "同步滚动" : "独立滚动").lineLimit(1) }
                 if note.dirty {Text("未保存").foregroundStyle(.orange)}
                 Spacer()
-                Button {lib.zoom = max(0.6,lib.zoom-0.1)} label:{Image(systemName:"minus").frame(width:18)}
-                Button("\(Int((lib.zoom*100).rounded()))%"){lib.zoom = 1}.frame(width:38)
-                Button {lib.zoom = min(2.5,lib.zoom+0.1)} label:{Image(systemName:"plus").frame(width:18)}
+                Button {note.adjustZoom(-1)} label:{Image(systemName:"minus").frame(width:18)}
+                Button("\(Int((note.zoom*100).rounded()))%"){note.zoom = 1}.frame(width:38)
+                Button {note.adjustZoom(1)} label:{Image(systemName:"plus").frame(width:18)}
             }.font(.system(size:11)).monospacedDigit().buttonStyle(.plain).foregroundStyle(.secondary)
                 .padding(.horizontal,14).frame(height:28).background(colors.chrome)
         }
@@ -171,7 +233,19 @@ struct Workspace:View {
                 Button {lib.choose(false)} label:{Label("打开文件",systemImage:"doc.badge.plus")}
                 Button {lib.choose(true)} label:{Label("添加文件夹",systemImage:"folder.badge.plus")}
                 Spacer()
-                if let n = lib.current { Controls(lib:lib,note:n) }
+                if let browser = lib.browser {
+                    WebControls(session:browser)
+                } else if let n = lib.current {
+                    if n.kind.editable {
+                        Controls(lib:lib,note:n)
+                    } else {
+                        Label("只读预览",systemImage:"eye").foregroundStyle(.secondary)
+                        Tool(icon:"folder",label:"在访达中显示  ⇧⌘R"){NSWorkspace.shared.activateFileViewerSelecting([n.url])}
+                    }
+                }
+                if lib.current?.kind.editable == true || lib.browser != nil {
+                    Tool(icon:"text.magnifyingglass",label:"在当前文档中查找  ⌘F"){lib.findFocus = UUID()}
+                }
                 Tool(icon:"paintpalette",label:"主题  ⌥⌘T"){lib.showThemes.toggle()}
                     .foregroundStyle(lib.showThemes ? colors.tint:colors.foreground)
                     .popover(isPresented:$lib.showThemes,arrowEdge:.bottom) {
@@ -185,40 +259,70 @@ struct Workspace:View {
                         FolderSidebar(lib:lib,available:bounds.size.width)
                     }
                     VStack(spacing:0) {
-                        if let n = lib.current {
+                        if let selected = lib.selected {
                             ScrollViewReader { proxy in
                                 ScrollView(.horizontal,showsIndicators:false) {
-                                    HStack(spacing:0) {ForEach(lib.notes) {tab in Tab(lib:lib,note:tab).id(tab.id)}}
-                                }.onChange(of:n.id,initial:true){_,id in proxy.scrollTo(id)}
+                                    HStack(spacing:0) {
+                                        ForEach(lib.tabs) { tab in
+                                            switch tab {
+                                            case .file(let note): FileTab(lib:lib,note:note).id(tab.id)
+                                            case .web(let session): WebTab(lib:lib,session:session).id(tab.id)
+                                            }
+                                        }
+                                    }.coordinateSpace(name:"tabStrip")
+                                }.onChange(of:selected.id,initial:true){_,id in proxy.scrollTo(id)}
+                                .onChange(of:lib.tabs.map(\.id)){proxy.scrollTo(selected.id)}
                             }.frame(height:36).background(colors.chrome)
                             Divider()
-                            Document(lib:lib,note:n).id(n.id)
+                            if let focus = lib.findFocus {
+                                DocumentFind(lib:lib,focus:focus).id(selected.id)
+                                Divider()
+                            }
+                            if let n = lib.current, !n.kind.editable {
+                                FilePreview(note:n).id(n.id).frame(maxWidth:.infinity,maxHeight:.infinity)
+                                Divider()
+                                HStack {
+                                    Text(n.formatName).fontWeight(.medium).foregroundStyle(colors.tint)
+                                    Text(n.name).lineLimit(1).truncationMode(.middle).help(n.url.path)
+                                    Spacer()
+                                    Text("macOS 快速查看")
+                                }.font(.caption).foregroundStyle(.secondary).padding(.horizontal,14).frame(height:28).background(colors.chrome)
+                            } else {
+                                ZStack {
+                                    if let n = lib.visibleDocument {
+                                        Document(lib:lib,note:n).id(n.id)
+                                            .opacity(lib.browser == nil ? 1 : 0)
+                                            .disabled(lib.browser != nil)
+                                            .allowsHitTesting(lib.browser == nil)
+                                            .accessibilityHidden(lib.browser != nil)
+                                    }
+                                    if let browser = lib.browser {
+                                        WebReader(session:browser).id(browser.id)
+                                    }
+                                }
+                            }
                         } else {
                             Spacer()
                             Image(systemName:"leaf").font(.system(size:42,weight:.light)).foregroundStyle(colors.tint)
                             Text("Leaf").font(.largeTitle.bold()).padding(.vertical,10)
-                            Text("从左侧选择文档，或拖入文件夹、Markdown、HTML 和 TXT 文件").foregroundStyle(.secondary)
+                            Text("从左侧选择文档，或拖入文本、PDF、图片、Office 文档或文件夹").foregroundStyle(.secondary)
                             HStack {Button("打开文件"){lib.choose(false)};Button("新建笔记"){lib.create()}}.padding()
                             Spacer()
                         }
                     }.frame(minWidth:370,maxWidth:.infinity,maxHeight:.infinity).background(colors.page)
-                    if lib.outline, let note = lib.current {
+                    if lib.showsOutline, let note = lib.current {
                         Divider()
                         Outline(note:note,navigation:note.navigation).id(note.id)
                     }
                 }
             }
-        }.disabled(lib.browser != nil).accessibilityHidden(lib.browser != nil)
-        .overlay {
-            if let browser = lib.browser {
-                WebReader(session:browser) {lib.browser = nil}
-            }
         }.tint(colors.tint)
         .environment(\.leafPalette,colors)
         .environment(\.colorScheme,colors.dark ? .dark:.light)
+        .sheet(isPresented:$lib.quickOpen) {QuickOpen(lib:lib).environment(\.leafPalette,colors)}
         .dropDestination(for:URL.self) {urls,_ in
             let files = urls.filter(\.isFileURL)
-            files.forEach(lib.open)
+            lib.open(files)
             return !files.isEmpty
         }
     }
@@ -241,7 +345,7 @@ struct Outline:View {
                 ScrollView {
                     LazyVStack(alignment:.leading,spacing:3) {
                         if headings.isEmpty {
-                            Text(note.kind == .txt ? "纯文本没有标题层级" : "尚未找到标题").font(.caption).foregroundStyle(.secondary).padding(8)
+                            Text(note.kind == .md || note.kind == .html ? "尚未找到标题" : "纯文本没有标题层级").font(.caption).foregroundStyle(.secondary).padding(8)
                         }
                         ForEach(headings) { h in
                             let active = h.id == navigation.active

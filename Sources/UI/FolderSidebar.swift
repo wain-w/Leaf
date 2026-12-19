@@ -15,7 +15,7 @@ struct FolderSidebar:View {
     }
 
     private func clamped(_ value:CGFloat) -> CGFloat {
-        Self.width(value,available:available,outline:lib.outline && lib.current != nil)
+        Self.width(value,available:available,outline:lib.showsOutline)
     }
 
     private var handle:some View {
@@ -45,20 +45,24 @@ struct FolderSidebar:View {
                     Text("文件夹").font(.system(size:12,weight:.semibold))
                     Text("\(lib.roots.count)").font(.caption).foregroundStyle(.secondary)
                     Spacer()
+                    Tool(icon:"magnifyingglass",label:"快速打开  ⌘P"){lib.quickOpen = true}
                     Tool(icon:"plus",label:"添加文件夹  ⇧⌘O"){lib.choose(true)}
                     Tool(icon:"arrow.clockwise",label:"刷新文件列表"){lib.generation += 1}
                 }.padding(.leading,14).padding(.trailing,5).frame(height:36)
                 FolderSearch(lib:lib)
                 if lib.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-                    ScrollView {
-                        VStack(spacing:4) {
-                            ForEach(lib.roots,id:\.self) {folder in
-                                FolderGroup(lib:lib,folder:folder)
-                            }
-                            if lib.roots.isEmpty {
-                                Button("添加文件夹"){lib.choose(true)}.padding(.top,12)
-                            }
-                        }.padding(.horizontal,8).padding(.bottom,8)
+                    ScrollViewReader {proxy in
+                        ScrollView {
+                            VStack(spacing:4) {
+                                SidebarShortcuts(lib:lib)
+                                ForEach(lib.roots,id:\.self) {folder in
+                                    FolderGroup(lib:lib,proxy:proxy,folder:folder)
+                                }
+                                if lib.roots.isEmpty {
+                                    Button("添加文件夹"){lib.choose(true)}.padding(.top,12)
+                                }
+                            }.padding(.horizontal,8).padding(.bottom,8)
+                        }
                     }
                 }
                 Divider()
@@ -77,12 +81,15 @@ struct FolderSidebar:View {
 private struct FolderGroup:View {
     @ObservedObject var lib:Library
     @Environment(\.leafPalette) private var colors
-    @State private var open = true
+    private var open:Bool {!lib.collapsed.contains(folder)}
+    let proxy:ScrollViewProxy
     let folder:URL
     var body:some View {
         VStack(spacing:2) {
             HStack(spacing:3) {
-                Button {open.toggle()} label:{
+                Button {
+                    if open {lib.collapsed.insert(folder)} else {lib.collapsed.remove(folder)}
+                } label:{
                     HStack(spacing:6) {
                         Image(systemName:open ? "chevron.down":"chevron.right").font(.system(size:10,weight:.semibold)).frame(width:10)
                         Image(systemName:"folder.fill").foregroundStyle(colors.tint)
@@ -90,11 +97,12 @@ private struct FolderGroup:View {
                         Spacer(minLength:0)
                     }.frame(height:30).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(folder.path)
+                    .contextMenu {FavoriteAction(lib:lib,url:folder)}
                 Tool(icon:"minus.circle",label:"从侧栏移除「\(folder.lastPathComponent)」，不删除文件") {
                     lib.removeFolder(folder)
                 }.foregroundStyle(.secondary)
             }.padding(.leading,6).background(colors.tint.opacity(0.07),in:RoundedRectangle(cornerRadius:6))
-            if open { Tree(lib:lib,folder:folder) }
+            if open { Tree(lib:lib,folder:folder,proxy:proxy) }
         }
     }
 }
@@ -125,6 +133,51 @@ private struct SidebarGrip:NSViewRepresentable {
         override func mouseUp(with event:NSEvent) {
             if let offset {resize?(event.locationInWindow.x - offset,true)}
             offset = nil
+        }
+    }
+}
+
+struct FavoriteAction:View {
+    @ObservedObject var lib:Library
+    let url:URL
+    var body:some View {
+        Button(lib.favorites.contains(url) ? "取消收藏" : "添加到收藏夹"){lib.toggleFavorite(url)}
+    }
+}
+
+private struct SidebarShortcuts:View {
+    @ObservedObject var lib:Library
+    @State private var expanded = true
+    var body:some View {
+        if !lib.missing.isEmpty {
+            Menu("未能恢复 \(lib.missing.count) 个文件") {
+                ForEach(lib.missing,id:\.self) {url in
+                    Menu(url.path) {
+                        Button("重新定位…"){lib.reconnect(url)}
+                        Button("忽略"){lib.missing.removeAll {$0 == url};lib.rememberTabs()}
+                    }
+                }
+            }
+        }
+        if !lib.favorites.isEmpty {
+            DisclosureGroup(isExpanded:$expanded) {
+                ForEach(lib.favorites,id:\.self) {url in
+                    Button {
+                        if !FileManager.default.fileExists(atPath:url.path) {
+                            lib.reconnect(url)
+                        } else if url.hasDirectoryPath {lib.locate(url)}
+                        else {lib.open(url)}
+                    } label:{
+                        Label(url.lastPathComponent,systemImage:url.hasDirectoryPath ? "folder" : Kind(url)?.icon ?? "doc")
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth:.infinity,minHeight:27,alignment:.leading)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(url.path)
+                        .contextMenu {FavoriteAction(lib:lib,url:url)}
+                }
+            } label:{
+                Label("收藏夹",systemImage:"star.fill").fontWeight(.semibold).frame(height:30)
+            }.padding(.horizontal,6)
+            Divider()
         }
     }
 }

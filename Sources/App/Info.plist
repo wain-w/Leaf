@@ -16,6 +16,31 @@
 <dict><key>CFBundleTypeName</key><string>Leaf 文档</string>
 <key>CFBundleTypeRole</key><string>Editor</string>
 <key>LSHandlerRank</key><string>Alternate</string>
-<key>CFBundleTypeExtensions</key><array><string>md</string><string>markdown</string><string>mdown</string><string>html</string><string>htm</string><string>txt</string><string>text</string></array>
-</dict></array>
+<key>CFBundleTypeExtensions</key><array>
+    <string>md</string><string>markdown</string><string>mdown</string><string>mkd</string><string>mkdn</string>
+    <string>html</string><string>htm</string>
+    <string>txt</string><string>text</string>
+    <string>csv</string>
+    <string>tsv</string>
+    <string>json</string><string>jsonl</string><string>ndjson</string><string>jsonc</string><string>yaml</string><string>yml</string>
+    <string>xml</string><string>toml</string><string>ini</string><string>conf</string><string>cfg</string><string>properties</string>
+    <string>log</string><string>sql</string><string>py</string><string>java</string><string>js</string><string>ts</string>
+    <string>jsx</string><string>tsx</string><string>mjs</string><string>cjs</string><string>css</string><string>sh</string>
+    <string>zsh</string><string>bash</string><string>swift</string><string>go</string><string>rs</string><string>c</string>
+    <string>h</string><string>cpp</string><string>hpp</string><string>cs</string><string>rb</string><string>php</string>
+    <string>kt</string><string>kts</string><string>dart</string><string>vue</string><string>scss</string><string>diff</string>
+    <string>patch</string>
+</array></dict>
+<dict><key>CFBundleTypeName</key><string>Leaf 只读预览</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>CFBundleTypeExtensions</key><array>
+    <string>pdf</string>
+    <string>png</string><string>jpg</string><string>jpeg</string><string>gif</string><string>webp</string><string>heic</string>
+    <string>heif</string><string>bmp</string><string>tif</string><string>tiff</string><string>avif</string>
+    <string>doc</string><string>docx</string><string>rtf</string>
+    <string>xls</string><string>xlsx</string>
+    <string>ppt</string><string>pptx</string>
+</array></dict>
+</array>
 </dict></plist>

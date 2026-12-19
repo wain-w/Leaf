@@ -2,6 +2,12 @@ import SwiftUI
 import WebKit
 
 func renderTests(_ root:URL) throws {
+    let csv = page("名称,编号,说明,\r\n\"苹果,梨\",001,\"a\"\"b\n<script>\",\r\n",.csv)
+    precondition(csv.contains("<th>名称</th>") && csv.contains("<td>苹果,梨</td><td>001</td><td>a\"b\n&lt;script&gt;</td><td></td>"))
+    precondition(page("x\ty\n1\t2",.tsv).contains("<td>1</td><td>2</td>"))
+    precondition(page("x,\"unfinished",.csv).contains("class='plain'"))
+    precondition(page("# 文本\n<script>",.code).contains("# 文本\n&lt;script&gt;"))
+    print("PASS  CSV/TSV tables and escaped code")
     let dir = root
     try Data("h1{color:rgb(10, 99, 70)}".utf8).write(to:dir.appendingPathComponent("theme.css"))
     try Data("document.title='interactive'".utf8).write(to:dir.appendingPathComponent("script.js"))
