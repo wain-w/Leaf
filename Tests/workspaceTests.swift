@@ -29,9 +29,9 @@ func workspaceTests(_ root:URL) throws {
     lib.open(root)
     lib.open(file)
     let n = lib.current!
-    let results = try Matches.scan(root:root,query:"普通文本",drafts:[:])
+    let results = try Matches.scan(roots:[root],query:"普通文本",drafts:[:])
     precondition(results.hits.count == 3 && results.hits.first(where:{$0.url == txt})?.line == 2)
-    let drafts = try Matches.scan(root:root,query:"待保存",drafts:[file:"待保存"])
+    let drafts = try Matches.scan(roots:[root],query:"待保存",drafts:[file:"待保存"])
     precondition(drafts.hits.count == 1 && drafts.hits.first?.url == file)
     n.mode = .split
     let window = NSWindow(contentRect:NSRect(x:20,y:20,width:1160,height:750),styleMask:[.titled,.resizable],backing:.buffered,defer:false)

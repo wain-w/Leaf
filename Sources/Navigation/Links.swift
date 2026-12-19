@@ -19,7 +19,7 @@ extension Library {
             _ = ask("无法打开此链接","Leaf 支持 Markdown、HTML 和纯文本文档。")
             return
         }
-        if !target.path.hasPrefix(base.path + "/") && !(root.map{target.path.hasPrefix($0.path + "/")} ?? false) {
+        if !target.path.hasPrefix(base.path + "/") && !contains(target) {
             guard ask("打开文件夹之外的文档？",target.path,["打开","取消"]) == 0 else {return}
         }
         guard (try? target.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else {

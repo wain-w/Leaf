@@ -26,7 +26,7 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let file = menu("文件")
         command(file,"新建…","n",#selector(newNote))
         command(file,"打开…","o",#selector(openFile))
-        command(file,"打开文件夹…","o",#selector(openFolder),[.command,.shift])
+        command(file,"添加文件夹…","o",#selector(openFolder),[.command,.shift])
         file.addItem(.separator())
         command(file,"保存","s",#selector(save))
         command(file,"存储副本…","s",#selector(copyNote),[.command,.shift])
@@ -81,8 +81,8 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate {
                 try? fm.copyItem(at:folder.appendingPathComponent(start.lastPathComponent),to:start)
             }
         }
-        if lib.root == nil {lib.restoreFolder()}
-        if lib.root == nil && fm.fileExists(atPath:start.path) {lib.open(start)}
+        if lib.roots.isEmpty && !lib.hasWorkspace {lib.restoreFolder()}
+        if lib.roots.isEmpty && !lib.hasWorkspace && fm.fileExists(atPath:start.path) {lib.open(start)}
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
     }

@@ -14,7 +14,7 @@ func editorTests(_ root:URL) throws {
     let n = lib.current!
     let next = Library()
     next.restoreFolder()
-    precondition(next.root?.path == lib.root?.path && next.current?.text == text)
+    precondition(next.roots == lib.roots && next.current?.text == text)
     precondition(n.index.headings.count == 21)
     let extra = DocumentIndex("One\n===\n\n# Same\n\n# Same\n\n~~~\n### Bad\n~~~\n",.md)
     precondition(extra.headings.map(\.line) == [0,3,5])

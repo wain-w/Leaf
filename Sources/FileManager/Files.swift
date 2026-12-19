@@ -101,18 +101,60 @@ struct Entry: Identifiable {
     }
 }
 
+// One row per visible entry. Reuse folder listings only while they remain expanded.
+struct TreeListing {
+    struct Row:Identifiable {
+        let entry:Entry
+        let depth:Int
+        var hint:String?
+        var id:URL {entry.url}
+    }
+    private var children:[URL:[Entry]] = [:]
+    private(set) var rows:[Row] = []
+    private(set) var message = ""
+    private var generation = -1
+
+    init() {}
+    init(root:URL, expanded:Set<URL>, generation:Int, previous:TreeListing) {
+        self.generation = generation
+        let cache = previous.generation == generation ? previous.children : [:]
+        func append(_ folder:URL, depth:Int) -> String? {
+            guard !Task.isCancelled else {return nil}
+            guard let entries = cache[folder] ?? (try? Entry.children(folder)) else {return "无法读取文件夹"}
+            children[folder] = entries
+            if entries.isEmpty {return "没有可显示的文件"}
+            for entry in entries {
+                let index = rows.count
+                rows.append(Row(entry:entry,depth:depth))
+                if entry.folder && expanded.contains(entry.url) {
+                    let hint = append(entry.url,depth:depth+1)
+                    rows[index].hint = hint
+                }
+            }
+            return nil
+        }
+        message = append(root,depth:0) ?? ""
+    }
+}
+
 final class Library: ObservableObject {
     @Published var query = ""
     @Published var searchFocus:UUID?
-    @Published var root: URL? { didSet {if root != oldValue {query = ""}} }
+    @Published private(set) var roots:[URL] = []
+    private(set) var hasWorkspace = false
+    func contains(_ file:URL) -> Bool {
+        roots.contains {file.path.hasPrefix($0.path == "/" ? "/" : $0.path + "/")}
+    }
+    private var preferredFolder:URL? {
+        if let file = current?.url, contains(file) {return file.deletingLastPathComponent()}
+        return roots.last
+    }
     @Published var generation = 0
     @Published var notes:[Note] = []
     @Published var current: Note? {
         didSet {
             current?.library = self
-            if let root, let url = current?.url, url.path.hasPrefix(root.path + "/"), root == remembered {
-                UserDefaults.standard.set(String(url.path.dropFirst(root.path.count+1)), forKey:"lastFile")
-            }
+            if hasWorkspace {UserDefaults.standard.set(current?.url.path,forKey:"selectedTab")}
         }
     }
     @Published var theme = LeafTheme(rawValue:UserDefaults.standard.string(forKey:"leafTheme") ?? "") ?? .system {
@@ -122,48 +164,80 @@ final class Library: ObservableObject {
     @Published var browser:WebSession?
     @Published var outline = false
     @Published var sync = true
-    private var remembered:URL?
-    private func remember(_ folder:URL) {
-        let defaults = UserDefaults.standard
-        if folder != remembered {
-            for key in ["lastFile","lastTabs","selectedTab"] {defaults.removeObject(forKey:key)}
+    private func rememberFolders() {
+        hasWorkspace = true
+        let records = roots.map { url -> [String:Any] in
+            var record:[String:Any] = ["path":url.path]
+            record["bookmark"] = try? url.bookmarkData()
+            return record
         }
-        remembered = folder
-        defaults.set(try? folder.bookmarkData(), forKey:"lastFolder")
-        defaults.set(folder.path, forKey:"lastFolderPath")
+        UserDefaults.standard.set(records,forKey:"leafFolders")
+        rememberTabs()
+    }
+    func addFolders(_ urls:[URL]) {
+        var next = hasWorkspace ? roots : []
+        for url in urls {
+            let folder = url.standardizedFileURL.resolvingSymlinksInPath()
+            guard !next.contains(folder),
+                  (try? folder.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true else {continue}
+            next.append(folder)
+        }
+        guard !next.isEmpty else {return}
+        sidebar = true
+        query = ""
+        if !hasWorkspace || next != roots {
+            roots = next
+            rememberFolders()
+        }
+    }
+    func removeFolder(_ folder:URL) {
+        roots.removeAll {$0 == folder}
+        if roots.isEmpty {query = ""}
+        rememberFolders()
     }
     func rememberTabs() {
-        guard let root, root == remembered else {return}
+        guard hasWorkspace else {return}
         let defaults = UserDefaults.standard
         defaults.set(notes.map { $0.url.path },forKey:"lastTabs")
         defaults.set(current?.url.path,forKey:"selectedTab")
     }
     func restoreFolder() {
         let defaults = UserDefaults.standard
-        guard let path = defaults.string(forKey:"lastFolderPath") else { return }
-        var stale = false
-        let bookmark = defaults.data(forKey:"lastFolder").flatMap {
-            try? URL(resolvingBookmarkData:$0, options:[.withoutUI,.withoutMounting], relativeTo:nil, bookmarkDataIsStale:&stale)
+        let records:[[String:Any]]
+        if let saved = defaults.array(forKey:"leafFolders") as? [[String:Any]] {
+            records = saved
+        } else if let path = defaults.string(forKey:"lastFolderPath") {
+            // Existing single-folder settings remain usable on the first upgrade.
+            var legacy:[String:Any] = ["path":path]
+            legacy["bookmark"] = defaults.data(forKey:"lastFolder")
+            records = [legacy]
+        } else {return}
+        hasWorkspace = true
+        for record in records {
+            guard let path = record["path"] as? String else {continue}
+            var stale = false
+            let bookmark = (record["bookmark"] as? Data).flatMap {
+                try? URL(resolvingBookmarkData:$0,options:[.withoutUI,.withoutMounting],relativeTo:nil,bookmarkDataIsStale:&stale)
+            }
+            let folder = (bookmark ?? URL(fileURLWithPath:path)).standardizedFileURL.resolvingSymlinksInPath()
+            if !roots.contains(folder), (try? folder.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true,
+               FileManager.default.isReadableFile(atPath:folder.path) {roots.append(folder)}
         }
-        let folder = (bookmark ?? URL(fileURLWithPath:path)).standardizedFileURL.resolvingSymlinksInPath()
-        guard (try? folder.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true,
-              FileManager.default.isReadableFile(atPath:folder.path) else { return }
-        remembered = folder
-        open(folder)
         if let paths = defaults.stringArray(forKey:"lastTabs") {
             let selected = defaults.string(forKey:"selectedTab")
+            var seen = Set<URL>()
             for path in paths {
-                let file = URL(fileURLWithPath:path).standardizedFileURL
-                guard formats.contains(file.pathExtension.lowercased()),
+                let file = URL(fileURLWithPath:path).standardizedFileURL.resolvingSymlinksInPath()
+                guard seen.insert(file).inserted,formats.contains(file.pathExtension.lowercased()),
                       (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true,
                       let note = try? Note(file) else {continue}
                 notes.append(note)
             }
             current = notes.first(where:{$0.url.path == selected}) ?? notes.last
-        } else if let name = defaults.string(forKey:"lastFile") {
+        } else if let folder = roots.first, let name = defaults.string(forKey:"lastFile") {
             let file = folder.appendingPathComponent(name).standardizedFileURL.resolvingSymlinksInPath()
-            if file.path.hasPrefix(folder.path + "/"), (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true,
-               let note = try? Note(file) { notes.append(note); current = note }
+            if contains(file), (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true,
+               let note = try? Note(file) {notes.append(note); current = note}
         }
     }
     @Published var sidebar = true
@@ -171,10 +245,7 @@ final class Library: ObservableObject {
     func open(_ url:URL) {
         let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
         if (try? resolved.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true {
-            remember(resolved)
-            root = resolved
-            sidebar = true
-            generation += 1
+            addFolders([resolved])
             return
         }
         if let note = notes.first(where:{$0.url == resolved}) { current = note; return }
@@ -182,22 +253,24 @@ final class Library: ObservableObject {
             let note = try Note(resolved)
             notes.append(note)
             current = note
-            if root == nil { root = resolved.deletingLastPathComponent() }
+            if roots.isEmpty && !hasWorkspace {roots = [resolved.deletingLastPathComponent()]}
+            rememberTabs()
         } catch { showError(error) }
     }
     func choose(_ folder:Bool) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = folder
         panel.canChooseFiles = !folder
-        panel.allowsMultipleSelection = !folder
-        panel.directoryURL = root
-        panel.prompt = folder ? "打开文件夹":"打开"
-        if panel.runModal() == .OK { panel.urls.forEach(open) }
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = folder ? roots.last?.deletingLastPathComponent() : preferredFolder
+        panel.prompt = folder ? "添加文件夹":"打开"
+        guard panel.runModal() == .OK else {return}
+        if folder {addFolders(panel.urls)} else {panel.urls.forEach(open)}
     }
     func create(_ copy:Note? = nil) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = copy.map { $0.url.deletingPathExtension().lastPathComponent + " 副本." + $0.url.pathExtension } ?? "未命名.md"
-        panel.directoryURL = root
+        panel.directoryURL = preferredFolder
         panel.isExtensionHidden = false
         panel.canSelectHiddenExtension = true
         panel.message = "使用 .md、.html 或 .txt 扩展名"
@@ -226,6 +299,7 @@ final class Library: ObservableObject {
         guard let index = notes.firstIndex(where:{$0 === note}), confirm(note) else { return }
         notes.remove(at:index)
         if current === note { current = notes.isEmpty ? nil : notes[min(index,notes.count-1)] }
+        rememberTabs()
     }
     func trust(_ n:Note) {
         if n.interactive { n.interactive = false }

@@ -18,21 +18,28 @@ struct Tree:View {
     @Environment(\.leafPalette) private var colors
     @ObservedObject var lib:Library
     let folder:URL
-    let depth:Int
-    @State private var items:[Entry] = []
+    private struct LoadKey:Equatable {
+        let generation:Int
+        let expanded:Set<URL>
+    }
+    @State private var listing = TreeListing()
     @State private var expanded:Set<URL> = []
-    @State private var error = ""
     var body:some View {
+        let key = LoadKey(generation:lib.generation,expanded:expanded)
+        // Nesting lazy stacks here makes SwiftUI estimate heights for entire subtrees.
         LazyVStack(alignment:.leading,spacing:2) {
-            if items.isEmpty {
-                Text(error.isEmpty ? "没有可显示的文件":error).font(.caption).foregroundStyle(.secondary).padding(.leading,14)
+            if !listing.message.isEmpty {
+                Text(listing.message).font(.caption).foregroundStyle(.secondary).padding(.leading,14)
             }
-            ForEach(items) { item in
+            ForEach(listing.rows) { row in
+                let item = row.entry
                 let open = expanded.contains(item.url)
                 let active = lib.current?.url == item.url
                 Button {
                     if item.folder {
-                        if open { expanded.remove(item.url) } else { expanded.insert(item.url) }
+                        if open {
+                            expanded = expanded.filter { $0 != item.url && !$0.path.hasPrefix(item.url.path + "/") }
+                        } else { expanded.insert(item.url) }
                     } else { lib.open(item.url) }
                 } label: {
                     HStack(spacing:7) {
@@ -43,18 +50,21 @@ struct Tree:View {
                             .foregroundStyle(active ? colors.tint : .secondary)
                         Text(item.name).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength:0)
-                    }.padding(.leading,CGFloat(depth*13+10)).padding(.trailing,7).frame(height:31)
+                        if let hint = row.hint {
+                            Image(systemName:"info.circle").foregroundStyle(.secondary).help(hint).accessibilityLabel(hint)
+                        }
+                    }.padding(.leading,CGFloat(row.depth*13+10)).padding(.trailing,7).frame(height:31)
                     .foregroundStyle(active ? colors.tint : .primary)
                     .background(active ? colors.tint.opacity(0.13):.clear,in:RoundedRectangle(cornerRadius:7))
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.name)
-                if item.folder && open { Tree(lib:lib,folder:item.url,depth:depth+1) }
             }
-        }.task(id:lib.generation) {
-            do {
-                items = try await Task.detached { [folder] in try Entry.children(folder) }.value
-                error = ""
-            } catch let e { error = e.localizedDescription; items = [] }
+        }.task(id:key) {
+            let worker = Task.detached(priority:.userInitiated) { [folder,previous = listing] in
+                TreeListing(root:folder,expanded:key.expanded,generation:key.generation,previous:previous)
+            }
+            let result = await withTaskCancellationHandler(operation:{await worker.value},onCancel:{worker.cancel()})
+            if !Task.isCancelled {listing = result}
         }
     }
 }
@@ -159,7 +169,7 @@ struct Workspace:View {
                 Divider().frame(height:16)
                 Tool(icon:"square.and.pencil",label:"新建  ⌘N"){lib.create()}
                 Button {lib.choose(false)} label:{Label("打开文件",systemImage:"doc.badge.plus")}
-                Button {lib.choose(true)} label:{Label("打开文件夹",systemImage:"folder")}
+                Button {lib.choose(true)} label:{Label("添加文件夹",systemImage:"folder.badge.plus")}
                 Spacer()
                 if let n = lib.current { Controls(lib:lib,note:n) }
                 Tool(icon:"paintpalette",label:"主题  ⌥⌘T"){lib.showThemes.toggle()}
@@ -169,53 +179,33 @@ struct Workspace:View {
                     }
             }.padding(.horizontal,14).frame(height:50).background(colors.chrome)
             Divider()
-            HStack(spacing:0) {
-                if lib.sidebar {
-                    VStack(spacing:0) {
-                        HStack(spacing:6) {
-                            Image(systemName:"folder.fill").foregroundStyle(colors.tint).font(.system(size:13))
-                            Text(lib.root?.lastPathComponent ?? "文件夹").font(.system(size:12,weight:.semibold)).lineLimit(1)
-                            Spacer()
-                            Tool(icon:"arrow.clockwise",label:"刷新文件列表"){lib.generation += 1}
-                        }.padding(.horizontal,12).frame(maxWidth:255).frame(height:36)
-                        FolderSearch(lib:lib)
-                        if lib.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-                          ScrollView {
-                            if let root = lib.root {Tree(lib:lib,folder:root,depth:0).id(root).padding(8)}
-                            else {Button("打开文件夹"){lib.choose(true)}}
-                          }
-                        }
-                        Divider()
-                        HStack {
-                            Image(systemName:"leaf.fill").foregroundStyle(colors.tint)
-                            Text("Leaf").fontWeight(.semibold)
-                            Spacer()
-                            Text(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Leaf").foregroundStyle(.secondary)
-                        }.font(.caption).padding(.horizontal,16).frame(height:28)
-                    }.frame(width:205).background(colors.side)
-                    Divider()
-                }
-                VStack(spacing:0) {
-                    if let n = lib.current {
-                        ScrollViewReader { proxy in
-                            ScrollView(.horizontal,showsIndicators:false) {
-                                HStack(spacing:0) {ForEach(lib.notes) {tab in Tab(lib:lib,note:tab).id(tab.id)}}
-                            }.onChange(of:n.id,initial:true){_,id in proxy.scrollTo(id)}
-                        }.frame(height:36).background(colors.chrome)
-                        Divider()
-                        Document(lib:lib,note:n).id(n.id)
-                    } else {
-                        Spacer()
-                        Image(systemName:"leaf").font(.system(size:42,weight:.light)).foregroundStyle(colors.tint)
-                        Text("Leaf").font(.largeTitle.bold()).padding(.vertical,10)
-                        Text("从左侧选择文档，或拖入 Markdown、HTML 和 TXT 文件").foregroundStyle(.secondary)
-                        HStack {Button("打开文件"){lib.choose(false)};Button("新建笔记"){lib.create()}}.padding()
-                        Spacer()
+            GeometryReader { bounds in
+                HStack(spacing:0) {
+                    if lib.sidebar {
+                        FolderSidebar(lib:lib,available:bounds.size.width)
                     }
-                }.frame(minWidth:370,maxWidth:.infinity,maxHeight:.infinity).background(colors.page)
-                if lib.outline, let note = lib.current {
-                    Divider()
-                    Outline(note:note,navigation:note.navigation).id(note.id)
+                    VStack(spacing:0) {
+                        if let n = lib.current {
+                            ScrollViewReader { proxy in
+                                ScrollView(.horizontal,showsIndicators:false) {
+                                    HStack(spacing:0) {ForEach(lib.notes) {tab in Tab(lib:lib,note:tab).id(tab.id)}}
+                                }.onChange(of:n.id,initial:true){_,id in proxy.scrollTo(id)}
+                            }.frame(height:36).background(colors.chrome)
+                            Divider()
+                            Document(lib:lib,note:n).id(n.id)
+                        } else {
+                            Spacer()
+                            Image(systemName:"leaf").font(.system(size:42,weight:.light)).foregroundStyle(colors.tint)
+                            Text("Leaf").font(.largeTitle.bold()).padding(.vertical,10)
+                            Text("从左侧选择文档，或拖入文件夹、Markdown、HTML 和 TXT 文件").foregroundStyle(.secondary)
+                            HStack {Button("打开文件"){lib.choose(false)};Button("新建笔记"){lib.create()}}.padding()
+                            Spacer()
+                        }
+                    }.frame(minWidth:370,maxWidth:.infinity,maxHeight:.infinity).background(colors.page)
+                    if lib.outline, let note = lib.current {
+                        Divider()
+                        Outline(note:note,navigation:note.navigation).id(note.id)
+                    }
                 }
             }
         }.disabled(lib.browser != nil).accessibilityHidden(lib.browser != nil)

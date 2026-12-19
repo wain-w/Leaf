@@ -12,12 +12,14 @@ struct Matches {
     var hits:[SearchHit] = []
     var skipped = 0
     var limited = false
-    static func scan(root:URL,query:String,drafts:[URL:String]) throws -> Matches {
+    static func scan(roots:[URL],query:String,drafts:[URL:String]) throws -> Matches {
         var result = Matches()
         guard !query.isEmpty else {return result}
-        var folders = [root]
+        var folders = Array(roots.reversed())
+        var visited = Set<URL>()
         while let folder = folders.popLast() {
             try Task.checkCancellation()
+            guard visited.insert(folder).inserted else {continue}
             guard let items = try? Entry.children(folder) else {result.skipped += 1; continue}
             for file in items {
                 try Task.checkCancellation()
@@ -71,15 +73,16 @@ struct FolderSearch:View {
         }.padding(.horizontal,8).frame(height:29).background(colors.page.opacity(0.88),in:RoundedRectangle(cornerRadius:8))
             .padding(.horizontal,10).padding(.bottom,6)
             .onChange(of:lib.searchFocus,initial:true){_,value in if value != nil {focused = true;lib.searchFocus = nil}}
-            .task(id:SearchKey(query:lib.query,root:lib.root,version:lib.generation)) {
+            .task(id:SearchKey(query:lib.query,roots:lib.roots,version:lib.generation)) {
                 let key = lib.query.trimmingCharacters(in:.whitespacesAndNewlines)
                 matches = Matches()
-                guard !key.isEmpty, let root = lib.root else {searching = false;return}
+                guard !key.isEmpty, !lib.roots.isEmpty else {searching = false;return}
                 searching = true
                 do {
                     try await Task.sleep(for:.milliseconds(190))
+                    let roots = lib.roots
                     let drafts = Dictionary(uniqueKeysWithValues:lib.notes.map{($0.url,$0.text)})
-                    let worker = Task.detached(priority:.userInitiated){try Matches.scan(root:root,query:key,drafts:drafts)}
+                    let worker = Task.detached(priority:.userInitiated){try Matches.scan(roots:roots,query:key,drafts:drafts)}
                     let result = try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
                     try Task.checkCancellation()
                     matches = result
@@ -102,6 +105,10 @@ struct FolderSearch:View {
                                     Spacer()
                                     if hit.line > 0 {Text("L\(hit.line)").font(.caption).foregroundStyle(colors.tint)}
                                 }
+                                if lib.roots.count > 1 {
+                                    Text(hit.url.deletingLastPathComponent().path).font(.caption2).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.head)
+                                }
                                 Text(hit.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
                             }.padding(8).background(lib.current?.url == hit.url ? colors.tint.opacity(0.08) : .clear,in:RoundedRectangle(cornerRadius:6)).contentShape(Rectangle())
                         }.buttonStyle(.plain).help(hit.url.path)
@@ -110,7 +117,7 @@ struct FolderSearch:View {
             }
         }
     }
-    struct SearchKey:Equatable {let query:String;let root:URL?;let version:Int}
+    struct SearchKey:Equatable {let query:String;let roots:[URL];let version:Int}
 }
 
 extension Library {

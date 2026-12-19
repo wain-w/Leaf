@@ -1,0 +1,130 @@
+import SwiftUI
+
+struct FolderSidebar:View {
+    @ObservedObject var lib:Library
+    @Environment(\.leafPalette) private var colors
+    @AppStorage("leafSidebarWidth") private var preferred = 205.0
+    @State private var dragging:CGFloat?
+    @State private var hovering = false
+    let available:CGFloat
+
+    static func width(_ desired:CGFloat, available:CGFloat, outline:Bool) -> CGFloat {
+        // Leave room for the document, the drag handle and the optional outline.
+        let limit = available - 370 - 9 - (outline ? 197 : 0)
+        return max(170,min(desired,520,limit))
+    }
+
+    private func clamped(_ value:CGFloat) -> CGFloat {
+        Self.width(value,available:available,outline:lib.outline && lib.current != nil)
+    }
+
+    private var handle:some View {
+        let active = hovering || dragging != nil
+        return Rectangle().fill(active ? colors.tint : Color(nsColor:.separatorColor))
+            .frame(width:active ? 2 : 1)
+            .frame(width:9)
+            .overlay {
+                SidebarGrip(width:clamped(preferred)) {value,finished in
+                    if finished {preferred = clamped(value); dragging = nil}
+                    else {dragging = value}
+                }
+            }
+            .onHover {hovering = $0}
+            .help("左右拖动调整侧栏宽度，双击恢复默认宽度")
+            .accessibilityElement().accessibilityLabel("侧栏宽度")
+            .accessibilityValue("\(Int(clamped(dragging ?? preferred))) 点")
+            .accessibilityAdjustableAction {direction in
+                preferred = clamped(clamped(preferred) + (direction == .increment ? 20 : -20))
+            }
+    }
+
+    var body:some View {
+        HStack(spacing:0) {
+            VStack(spacing:0) {
+                HStack(spacing:5) {
+                    Text("文件夹").font(.system(size:12,weight:.semibold))
+                    Text("\(lib.roots.count)").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Tool(icon:"plus",label:"添加文件夹  ⇧⌘O"){lib.choose(true)}
+                    Tool(icon:"arrow.clockwise",label:"刷新文件列表"){lib.generation += 1}
+                }.padding(.leading,14).padding(.trailing,5).frame(height:36)
+                FolderSearch(lib:lib)
+                if lib.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                    ScrollView {
+                        VStack(spacing:4) {
+                            ForEach(lib.roots,id:\.self) {folder in
+                                FolderGroup(lib:lib,folder:folder)
+                            }
+                            if lib.roots.isEmpty {
+                                Button("添加文件夹"){lib.choose(true)}.padding(.top,12)
+                            }
+                        }.padding(.horizontal,8).padding(.bottom,8)
+                    }
+                }
+                Divider()
+                HStack {
+                    Image(systemName:"leaf.fill").foregroundStyle(colors.tint)
+                    Text("Leaf").fontWeight(.semibold)
+                    Spacer()
+                    Text(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Leaf").foregroundStyle(.secondary)
+                }.font(.caption).padding(.horizontal,16).frame(height:28)
+            }.frame(width:clamped(dragging ?? preferred)).background(colors.side)
+            handle
+        }
+    }
+}
+
+private struct FolderGroup:View {
+    @ObservedObject var lib:Library
+    @Environment(\.leafPalette) private var colors
+    @State private var open = true
+    let folder:URL
+    var body:some View {
+        VStack(spacing:2) {
+            HStack(spacing:3) {
+                Button {open.toggle()} label:{
+                    HStack(spacing:6) {
+                        Image(systemName:open ? "chevron.down":"chevron.right").font(.system(size:10,weight:.semibold)).frame(width:10)
+                        Image(systemName:"folder.fill").foregroundStyle(colors.tint)
+                        Text(folder.lastPathComponent).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength:0)
+                    }.frame(height:30).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(folder.path)
+                Tool(icon:"minus.circle",label:"从侧栏移除「\(folder.lastPathComponent)」，不删除文件") {
+                    lib.removeFolder(folder)
+                }.foregroundStyle(.secondary)
+            }.padding(.leading,6).background(colors.tint.opacity(0.07),in:RoundedRectangle(cornerRadius:6))
+            if open { Tree(lib:lib,folder:folder) }
+        }
+    }
+}
+
+// Measure in window coordinates so the grip moving with the sidebar doesn't affect the delta.
+private struct SidebarGrip:NSViewRepresentable {
+    let width:CGFloat
+    let resize:(CGFloat,Bool)->Void
+
+    func makeNSView(context:Context) -> Grip { Grip() }
+    func updateNSView(_ view:Grip,context:Context) {
+        view.width = width
+        view.resize = resize
+    }
+    final class Grip:NSView {
+        var width:CGFloat = 0
+        var resize:((CGFloat,Bool)->Void)?
+        private var offset:CGFloat?
+        override func acceptsFirstMouse(for event:NSEvent?) -> Bool {true}
+        override func resetCursorRects() {addCursorRect(bounds,cursor:.resizeLeftRight)}
+        override func mouseDown(with event:NSEvent) {
+            if event.clickCount == 2 {resize?(205,true); return}
+            offset = event.locationInWindow.x - width
+        }
+        override func mouseDragged(with event:NSEvent) {
+            if let offset {resize?(event.locationInWindow.x - offset,false)}
+        }
+        override func mouseUp(with event:NSEvent) {
+            if let offset {resize?(event.locationInWindow.x - offset,true)}
+            offset = nil
+        }
+    }
+}
