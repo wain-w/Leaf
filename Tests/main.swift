@@ -1,0 +1,48 @@
+import AppKit
+import WebKit
+
+func spin(_ seconds:Double = 0.25) {
+    RunLoop.current.run(until:Date(timeIntervalSinceNow:seconds))
+}
+
+func waitFor(_ label:String, until ready:()->Bool) {
+    let end = Date(timeIntervalSinceNow:10)
+    while !ready() {
+        precondition(Date() < end,"超时 \(label)")
+        spin(0.04)
+    }
+}
+
+func requireWeb(_ note:Note) throws -> WKWebView {
+    waitFor("WebKit 载入文档") { note.navigation.preview?.ready == true }
+    guard let web = note.navigation.preview?.web else {throw problem("未找到预览视图")}
+    return web
+}
+
+func evaluate(_ view:WKWebView, _ command:String) -> Any {
+    var result:Result<Any,Error>?
+    view.evaluateJavaScript(command,in:nil,in:.defaultClient) { result = $0 }
+    waitFor("执行预览检查") {result != nil}
+    return try! result!.get()
+}
+
+setbuf(stdout,nil)
+let app = NSApplication.shared
+let suites: [(String,(URL) throws -> Void)] = [
+    ("Files & Quick Look",fileTests),
+    ("Local resources",renderTests),
+    ("Editor & navigation",editorTests),
+    ("Search, links & diagrams",workspaceTests)
+]
+let fm = FileManager.default
+let scratch = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+defer {
+    try? fm.removeItem(at:scratch)
+    for key in ["lastFile","lastFolder","lastFolderPath"] { UserDefaults.standard.removeObject(forKey:key) }
+}
+for (label, suite) in suites {
+    let folder = scratch.appendingPathComponent(label,isDirectory:true)
+    try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+    try autoreleasepool {try suite(folder.resolvingSymlinksInPath())}
+    print("PASS  \(label)")
+}

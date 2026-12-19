@@ -1,0 +1,200 @@
+import SwiftUI
+import WebKit
+import UniformTypeIdentifiers
+
+func markdown(_ source:String, positions:Bool) throws -> String {
+    let process = Process()
+    guard let path = ["/usr/local/bin/pandoc","/opt/homebrew/bin/pandoc"].first(where:FileManager.default.isExecutableFile(atPath:)) else {
+        throw problem("未找到 Pandoc，暂时显示 Markdown 源码。")
+    }
+    process.executableURL = URL(fileURLWithPath:path)
+    process.arguments = ["-f",positions ? "gfm-raw_html+sourcepos" : "gfm-raw_html","-t","html5","--wrap=none","--no-highlight"]
+    let input = Pipe(), output = Pipe()
+    process.standardInput = input
+    process.standardOutput = output
+    try process.run()
+    DispatchQueue.global().async {
+        try? input.fileHandleForWriting.write(contentsOf:Data(source.utf8))
+        try? input.fileHandleForWriting.close()
+    }
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else { throw problem("无法渲染，暂时显示源码。") }
+    return String(decoding:data,as:UTF8.self)
+}
+
+func page(_ source:String, _ kind:Kind, positions:Bool = false) -> String {
+    if kind == .html { return source }
+    let plain = "<div class='plain'>\(escape(source))</div>"
+    var body = plain
+    if kind == .md {
+        do {
+            body = try markdown(source,positions:positions)
+                .replacingOccurrences(of:"<pre class=\"mermaid\"",with:"<pre class=\"leaf-diagram\"")
+        }
+        catch { body = "<blockquote>\(escape(error.localizedDescription))</blockquote>" + plain }
+    }
+    return "<!doctype html><meta charset='utf-8'><style>\(css)</style><article data-leaf>\(body)</article>"
+}
+
+// Give each document an isolated origin. Only serve local assets within its directory.
+final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
+    let note:Note
+    let origin = URL(string:"leaf-local://\(UUID().uuidString.lowercased())/")!
+    var html = ""
+    weak var web:WKWebView?
+    var pending:Heading?
+    var sourcePositions = false
+    var offset:Double = 0
+    var ready = false
+    var rendered:String?
+    var js = false
+    var revision = 0
+    var mermaidLoaded = false
+    static func resource(_ name:String) -> String {
+        guard let path = Bundle.main.url(forResource:name,withExtension:"js",subdirectory:"Web") else {return ""}
+        return (try? String(contentsOf:path,encoding:.utf8)) ?? ""
+    }
+    static let client = resource("leaf")
+    static let mermaid = resource("mermaid.min")
+    init(_ note:Note) { self.note = note; offset = note.readOffset }
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        do {
+            guard let url = task.request.url, url.host == origin.host else { throw URLError(.noPermissionsToReadFile) }
+            var headers = ["Cache-Control":"no-store","X-Content-Type-Options":"nosniff"]
+            let data:Data
+            if url.path == "/" {
+                let scripts = js ? "'unsafe-inline' leaf-local:" : "'none'"
+                headers["Content-Security-Policy"] = "default-src 'none'; script-src \(scripts); style-src 'unsafe-inline' leaf-local:; img-src leaf-local: data: blob:; font-src leaf-local: data:; media-src leaf-local: data:; connect-src leaf-local:; base-uri 'none'; form-action 'none'"
+                headers["Content-Type"] = "text/html; charset=utf-8"
+                data = Data(html.utf8)
+            } else {
+                let root = note.url.deletingLastPathComponent().resolvingSymlinksInPath()
+                let file = root.appendingPathComponent(url.path).standardizedFileURL.resolvingSymlinksInPath()
+                let ext = file.pathExtension.lowercased()
+                let allowed = ["css","jpg","jpeg","webp","gif","png","svg","avif","bmp","ico","woff","woff2","ttf","otf","mp3","mp4","mov","webm"]
+                guard file.path.hasPrefix(root.path + "/"), allowed.contains(ext) || (js && ["js","mjs","json"].contains(ext)),
+                      (try file.resourceValues(forKeys:[.isRegularFileKey])).isRegularFile == true
+                else { throw URLError(.noPermissionsToReadFile) }
+                let types = ["css":"text/css","js":"text/javascript","mjs":"text/javascript","svg":"image/svg+xml"]
+                headers["Content-Type"] = types[ext] ?? UTType(filenameExtension:ext)?.preferredMIMEType ?? "application/octet-stream"
+                data = try Data(contentsOf:file)
+            }
+            let response = HTTPURLResponse(url:url,statusCode:200,httpVersion:"HTTP/1.1",headerFields:headers)!
+            task.didReceive(response)
+            task.didReceive(data)
+            task.didFinish()
+        } catch { task.didFailWithError(error) }
+    }
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
+        guard let url = action.request.url, action.targetFrame?.isMainFrame == true else { decisionHandler(.cancel); return }
+        if url.scheme == origin.scheme && url.host == origin.host && url.path == "/" { decisionHandler(.allow); return }
+        decisionHandler(.cancel)
+        if action.navigationType == .linkActivated && ["https","http"].contains(url.scheme ?? ""),
+           ask("在默认浏览器中打开链接？",url.absoluteString,["打开","取消"]) == 0 { NSWorkspace.shared.open(url) }
+    }
+    func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
+        ready = true
+        let lines = note.index.headings.map(\.line)
+        run("LeafScroll.start(\(lines),\(note.index.starts.count),\(offset))")
+        afterRender()
+    }
+    private func afterRender() {
+        if note.kind == .md && html.contains("leaf-diagram") {
+            if !mermaidLoaded {
+                mermaidLoaded = true
+                run(Self.mermaid)
+            }
+            run("void LeafPage.diagrams()")
+        }
+        if note.navigation.anchor != nil {pending = nil; locate()}
+        else if let heading = pending {pending = nil; jump(heading)}
+        else if note.navigation.linked {note.navigation.editor?.scrolled()}
+    }
+    func render(_ view:WKWebView) {
+        let source = note.text, kind = note.kind
+        let positions = kind == .md && note.mode == .split
+        guard sourcePositions != positions || rendered?.utf8.elementsEqual(source.utf8) != true || js != note.interactive else { return }
+        if let target = note.navigation.resumePreview {
+            pending = target
+            note.navigation.resumePreview = nil
+        }
+        sourcePositions = positions
+        let first = rendered == nil
+        rendered = source
+        js = note.interactive
+        revision += 1
+        let version = revision
+        DispatchQueue.global(qos:.userInitiated).asyncAfter(deadline:.now() + (first ? 0 : 0.18)) { [weak self,weak view] in
+            guard DispatchQueue.main.sync(execute:{self?.revision == version}) else { return }
+            let html = page(source,kind,positions:positions)
+            DispatchQueue.main.async {
+                guard let self,let view, self.revision == version else { return }
+                let load = {
+                    guard self.revision == version else { return }
+                    self.ready = false
+                    self.mermaidLoaded = false
+                    self.html = html
+                    view.load(URLRequest(url:self.origin,cachePolicy:.reloadIgnoringLocalCacheData))
+                }
+                // Interactive documents must re-run scripts in a fresh page.
+                if self.ready && !self.js {
+                    let args:[String:Any] = ["source":html, "titles":self.note.index.headings.map(\.line), "count":self.note.index.starts.count]
+                    view.callAsyncJavaScript("return LeafPage.patch(source,titles,count)",arguments:args,in:nil,in:.defaultClient) { result in
+                        guard self.revision == version else {return}
+                        if case .success(let value) = result, value as? Bool == true {
+                            self.html = html
+                            self.afterRender()
+                        } else {
+                            self.offset = self.note.readOffset
+                            load()
+                        }
+                    }
+                } else if self.ready {
+                    view.evaluateJavaScript("window.scrollY") { value,_ in
+                        if let y = value as? Double { self.offset = y }
+                        load()
+                    }
+                } else { load() }
+            }
+        }
+    }
+}
+
+struct Preview: NSViewRepresentable {
+    @ObservedObject var note:Note
+    let zoom:Double
+    func makeCoordinator() -> LocalPage { LocalPage(note) }
+    func makeNSView(context:Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(context.coordinator,forURLScheme:"leaf-local")
+        config.defaultWebpagePreferences.allowsContentJavaScript = note.interactive
+        config.userContentController.add(context.coordinator,contentWorld:.defaultClient,name:"position")
+        config.userContentController.add(context.coordinator,contentWorld:.defaultClient,name:"documentLink")
+        config.userContentController.addUserScript(WKUserScript(source:scrollScript+"\n"+LocalPage.client,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:.defaultClient))
+        let view = WKWebView(frame:.zero,configuration:config)
+        context.coordinator.web = view
+        note.navigation.preview = context.coordinator
+        view.navigationDelegate = context.coordinator
+        view.allowsMagnification = true
+        view.allowsLinkPreview = false
+        return view
+    }
+    func updateNSView(_ view:WKWebView,context:Context) {
+        if view.pageZoom != zoom { view.pageZoom = zoom }
+        context.coordinator.render(view)
+    }
+    static func dismantleNSView(_ view:WKWebView,coordinator:LocalPage) {
+        coordinator.revision += 1
+        view.configuration.userContentController.removeScriptMessageHandler(forName:"position",contentWorld:.defaultClient)
+        view.configuration.userContentController.removeScriptMessageHandler(forName:"documentLink",contentWorld:.defaultClient)
+        view.navigationDelegate = nil
+        if coordinator.ready {
+            view.evaluateJavaScript("window.scrollY") { value,_ in
+                if let y = value as? Double { coordinator.note.readOffset = y }
+            }
+        }
+    }
+}

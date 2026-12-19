@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>阅读月报</title>
+<style>
+*{box-sizing:border-box}body{background:#f7f8f4;margin:0;color:#163c32;font:16px/1.6 -apple-system,sans-serif}
+main{max-width:840px;margin:auto;padding:6%}header{letter-spacing:3px;font-size:12px;font-weight:650;color:#548374}
+h1{font-size:36px;letter-spacing:-1px;margin:.3em 0 .1em}p{color:#62736c;margin:4px 0 26px}
+section{background:white;border:1px solid #e2e8de;border-radius:20px;padding:6%}strong{font-size:32px}
+button{font:inherit;border:0;float:right;color:white;background:#216854;border-radius:18px;padding:6px 15px;cursor:pointer}
+figure{display:flex;gap:4%;margin:30px 0 0;align-items:end;height:205px;text-align:center}
+figure div{flex:1;line-height:2;color:#66776c;font-size:13px}i{display:block;background:#96c4ae;border-radius:7px 7px 1px 1px}
+div:nth-child(6) i{background:#206951}footer{font-size:13px;margin-top:18px;color:#67776a}
+</style>
+<main><header>LEAF &nbsp; / &nbsp; 阅读手记</header><h1>十二月的阅读时光</h1>
+<p>本周读完 3 篇长文，为喜欢的段落写下 8 条笔记。</p>
+<section><button disabled>切换单位</button><strong>5 小时 30 分</strong>
+<figure><div>30<i style="height:45px"></i>一</div><div>50<i style="height:75px"></i>二</div><div>25<i style="height:37px"></i>三</div><div>45<i style="height:67px"></i>四</div><div>40<i style="height:60px"></i>五</div><div>80<i style="height:120px"></i>六</div><div>60<i style="height:90px"></i>日</div></figure></section>
+<footer>示例数据 · 开启上方「启用交互」后，可以切换时间单位。</footer></main>
+<script>
+const button=document.querySelector("button"),total=document.querySelector("strong");
+button.disabled=false;
+button.onclick=()=>total.textContent=total.textContent.includes("小时")?"330 分钟":"5 小时 30 分";
+document.querySelector("footer").textContent="示例数据 · 已开启交互，点击「切换单位」试试看。";
+</script></html>
