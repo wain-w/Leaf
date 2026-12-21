@@ -4,11 +4,12 @@ import UniformTypeIdentifiers
 
 func markdown(_ source:String, positions:Bool) throws -> String {
     let process = Process()
-    guard let path = ["/usr/local/bin/pandoc","/opt/homebrew/bin/pandoc"].first(where:FileManager.default.isExecutableFile(atPath:)) else {
-        throw problem("未找到 Pandoc，暂时显示 Markdown 源码。")
+    guard let pandoc = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("pandoc"),
+          FileManager.default.isExecutableFile(atPath:pandoc.path) else {
+        throw problem("缺少内置 Pandoc，暂时显示 Markdown 源码。请重新安装 Leaf。")
     }
-    process.executableURL = URL(fileURLWithPath:path)
-    process.arguments = ["-f",positions ? "gfm-raw_html+sourcepos" : "gfm-raw_html","-t","html5","--wrap=none","--no-highlight"]
+    process.executableURL = pandoc
+    process.arguments = ["--sandbox","-f",positions ? "gfm-raw_html+sourcepos" : "gfm-raw_html","-t","html5","--wrap=none","--no-highlight"]
     let input = Pipe(), output = Pipe()
     process.standardInput = input
     process.standardOutput = output

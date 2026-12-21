@@ -2,25 +2,20 @@
 
 Leaf 是一款轻量的 macOS 本地文档阅读器和编辑器。把几个笔记目录一起放进侧栏，就能跨目录搜索、分屏编辑 Markdown、预览 HTML，并在同一窗口的不同标签里对照原文和网页。文件保留在原来的位置，无需导入。
 
-**1.5.0 · macOS 14 及以上 · SwiftUI、AppKit 和 WebKit**
+**1.5.1 · macOS 14 及以上 · SwiftUI、AppKit 和 WebKit**
 
 [安装与更新](#安装与更新) · [试用示例](#试用示例) · [文件格式](#文件格式) · [查找与导航](#查找与导航) · [快捷键](#快捷键) · [本地开发](#本地开发)
 
 ## 安装与更新
 
-从源码构建需要 Xcode Command Line Tools 和系统 SDK。首次配置可运行 `xcode-select --install`。如果已安装 Homebrew，可用 `brew install pandoc` 安装 Markdown 渲染所需的 Pandoc。
+**[下载 Leaf 1.5.1 通用安装包](https://github.com/wain-w/Leaf/releases/download/v1.5.1/Leaf-1.5.1-universal.dmg)** · [版本说明与校验值](https://github.com/wain-w/Leaf/releases/tag/v1.5.1)
 
-首次安装时，在终端运行以下命令。
+1. 更新前请保存文档，按 `⌘Q` 退出旧版 Leaf。
+2. 打开 DMG，把 Leaf.app 拖到 Applications（应用程序）文件夹。推出磁盘映像后，从「应用程序」打开 Leaf。
 
-```sh
-git clone https://github.com/wain-w/Leaf.git
-cd Leaf
-./Scripts/install.sh && open /Applications/Leaf.app
-```
+支持 Apple 芯片和 Intel Mac。从 1.5.1 起，Markdown 预览可离线使用内置 Pandoc，无需安装 Homebrew 或其他工具，也不会修改系统里的 Pandoc。
 
-**更新已有安装时**，先保存修改并按 `⌘Q` 退出 Leaf。在已有仓库中切换到要安装的版本，再执行上面的最后一行。安装脚本会重新构建并运行测试，全部通过后才替换 `/Applications/Leaf.app` 并注册访达快速查看扩展。请在已登录的 macOS 图形会话中运行，并确保有权写入「应用程序」目录。
-
-构建产物使用当前 Mac 的处理器架构和本机临时签名，未做分发公证。
+应用使用本机临时签名，未经 Apple 公证。首次打开可能受到系统限制，请先核对下载来源和校验值，遇到开发者验证提示可参阅 [Apple 官方说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。
 
 ## 试用示例
 
@@ -78,6 +73,14 @@ Leaf 根据扩展名识别文件。下表列出常用格式，[完整扩展名�
 
 ## 本地开发
 
+从源码构建需要 Xcode Command Line Tools 和系统 SDK。首次构建会下载对应架构的 [Pandoc 3.6.3](https://github.com/jgm/pandoc/releases/tag/3.6.3) 和源码，校验 SHA-256 后缓存到 `build/pandoc/`，后续可复用。只有构建时需要下载。
+
+```sh
+git clone https://github.com/wain-w/Leaf.git
+cd Leaf
+./Scripts/install.sh
+```
+
 在仓库根目录按需执行下列命令。只想试用构建结果时，先退出已打开的 Leaf，再运行 `./Scripts/build.sh && open build/Leaf.app`。构建版与安装版共用本机的 Leaf 偏好和会话记录。
 
 | 命令 | 作用 |
@@ -85,8 +88,9 @@ Leaf 根据扩展名识别文件。下表列出常用格式，[完整扩展名�
 | `./Scripts/build.sh` | 构建主程序和 Quick Look 扩展，校验签名，输出 `build/Leaf.app` |
 | `./Scripts/test.sh` | 重新构建，在 macOS 图形会话中用临时文件运行回归测试，不替换安装版 |
 | `./Scripts/install.sh` | 调用测试脚本，检查 Leaf 已退出，再安装并注册扩展 |
+| `./Scripts/test.sh --universal && ./Scripts/package.sh` | 构建双架构应用，在本机运行测试，再生成通用 DMG 和 SHA-256 校验值 |
 
-**找不到 Pandoc 时**，主应用会提示并显示 Markdown 源码，测试和安装脚本会停止。请确认 `/opt/homebrew/bin/pandoc` 或 `/usr/local/bin/pandoc` 存在且可执行。仅在其他目录加入 `PATH` 无法让 Leaf 找到它。
+Leaf 通过标准输入和输出调用随应用提供的独立 Pandoc 命令行程序。Pandoc 的[版权说明](https://github.com/jgm/pandoc/blob/3.6.3/COPYRIGHT)、GPL 许可和对应版本源码随应用放在 `Leaf.app/Contents/Resources/Pandoc/`。如果内置组件缺失，请重新安装完整的 Leaf。
 
 ## 目录
 

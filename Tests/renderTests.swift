@@ -2,6 +2,11 @@ import SwiftUI
 import WebKit
 
 func renderTests(_ root:URL) throws {
+    let sample = "# Leaf 中文\n\n**离线预览**"
+    let plain = try markdown(sample,positions:false)
+    let positioned = try markdown(sample,positions:true)
+    precondition(plain.contains("<strong>离线预览</strong>") && positioned.contains("data-pos="))
+    print("PASS  Bundled Pandoc, Unicode and source positions")
     let csv = page("名称,编号,说明,\r\n\"苹果,梨\",001,\"a\"\"b\n<script>\",\r\n",.csv)
     precondition(csv.contains("<th>名称</th>") && csv.contains("<td>苹果,梨</td><td>001</td><td>a\"b\n&lt;script&gt;</td><td></td>"))
     precondition(page("x\ty\n1\t2",.tsv).contains("<td>1</td><td>2</td>"))
