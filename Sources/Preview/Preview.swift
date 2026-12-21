@@ -96,6 +96,9 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
     var ready = false
     private var rendered:Int?
     private var reloadOnEdit = false
+    private var requestedReload = 0
+    private var displayedReload = 0
+    private var bookmark:[String:Any]?
     var allowsScripts:Bool { note.kind == .html }
     var revision = 0
     var mermaidLoaded = false
@@ -154,7 +157,10 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
         applyTheme()
         applyWidth()
         let lines = note.index.headings.map(\.line)
-        run("LeafScroll.start(\(lines),\(note.index.starts.count),\(offset))")
+        webView.callAsyncJavaScript("LeafScroll.start(lines,count,offset,mark)",
+            arguments:["lines":lines,"count":note.index.starts.count,"offset":offset,"mark":bookmark ?? [:]],
+            in:nil,in:.defaultClient,completionHandler:nil)
+        bookmark = nil
         afterRender()
     }
     private func afterRender() {
@@ -188,7 +194,10 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
         applyWidth()
         let source = note.text, kind = note.kind
         let positions = kind == .md && note.mode == .split
-        guard sourcePositions != positions || rendered != note.revision else { return }
+        let reload = note.reloadID
+        let refreshing = reload != displayedReload
+        guard sourcePositions != positions || rendered != note.revision || requestedReload != reload else { return }
+        requestedReload = reload
         if let target = note.navigation.resumePreview {
             pending = target
             note.navigation.resumePreview = nil
@@ -208,13 +217,26 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
                 let load = {
                     guard self.revision == version else { return }
                     if self.ready {self.offset = self.note.readOffset}
+                    self.displayedReload = reload
                     self.reloadOnEdit = scripted
                     self.ready = false
                     self.mermaidLoaded = false
                     self.html = html
-                    view.load(URLRequest(url:self.origin,cachePolicy:.reloadIgnoringLocalCacheData))
+                    if kind == .html, view.url?.fragment != nil {
+                        view.reloadFromOrigin()
+                    } else {
+                        var url = URLComponents(url:self.origin,resolvingAgainstBaseURL:false)!
+                        if kind == .html && view.url == nil {url.percentEncodedFragment = self.note.htmlFragment}
+                        view.load(URLRequest(url:url.url!,cachePolicy:.reloadIgnoringLocalCacheData))
+                    }
                 }
-                if self.ready && !self.reloadOnEdit && !scripted {
+                if self.ready && refreshing {
+                    view.evaluateJavaScript("LeafScroll.bookmark()",in:nil,in:.defaultClient) { result in
+                        guard self.revision == version else {return}
+                        if case let .success(value) = result {self.bookmark = value as? [String:Any]}
+                        load()
+                    }
+                } else if self.ready && !self.reloadOnEdit && !scripted {
                     let args:[String:Any] = ["source":html, "titles":self.note.index.headings.map(\.line), "count":self.note.index.starts.count]
                     view.callAsyncJavaScript("return LeafPage.patch(source,titles,count)",arguments:args,in:nil,in:.defaultClient) { result in
                         guard self.revision == version else {return}
@@ -260,6 +282,9 @@ struct Preview: NSViewRepresentable {
     }
     static func dismantleNSView(_ view:WKWebView,coordinator:LocalPage) {
         coordinator.revision += 1
+        if coordinator.note.kind == .html, let url = view.url {
+            coordinator.note.htmlFragment = URLComponents(url:url,resolvingAgainstBaseURL:false)?.percentEncodedFragment
+        }
         view.configuration.userContentController.removeScriptMessageHandler(forName:"position",contentWorld:.defaultClient)
         view.configuration.userContentController.removeScriptMessageHandler(forName:"documentLink",contentWorld:.defaultClient)
         view.navigationDelegate = nil

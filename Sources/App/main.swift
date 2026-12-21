@@ -30,6 +30,7 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuItemValidation {
         command(file,"快速打开…","p",#selector(quickOpen))
         command(file,"添加文件夹…","o",#selector(openFolder),[.command,.shift])
         file.addItem(.separator())
+        command(file,"重新加载","r",#selector(reload))
         command(file,"保存","s",#selector(save))
         command(file,"存储副本…","s",#selector(copyNote),[.command,.shift])
         command(file,"用其他应用打开…","o",#selector(openExternal),[.command,.control])
@@ -122,6 +123,7 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuItemValidation {
         switch item.action {
         case #selector(findDocument): return lib.current?.kind.editable == true || lib.browser != nil
         case #selector(findPrevious), #selector(findNext): return lib.findFocus != nil
+        case #selector(reload): return lib.selected != nil
         case #selector(reopen): return !lib.closed.isEmpty
         case #selector(nextTab), #selector(previousTab): return lib.tabs.count > 1
         case #selector(reveal), #selector(openExternal): return lib.current != nil
@@ -147,6 +149,7 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuItemValidation {
     @objc func findDocument(){lib.findFocus = UUID()}
     @objc func findNext(){lib.findStep += 1}
     @objc func findPrevious(){lib.findStep -= 1}
+    @objc func reload(){if let tab = lib.selected {lib.reload(tab)}}
     @objc func reopen(){lib.reopen()}
     @objc func nextTab(){lib.cycleTab(1)}
     @objc func previousTab(){lib.cycleTab(-1)}

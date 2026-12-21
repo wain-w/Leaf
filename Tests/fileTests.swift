@@ -3,9 +3,10 @@ import WebKit
 
 func fileTests(_ root:URL) throws {
     try externalOpenTests(root.appendingPathComponent("外部打开",isDirectory:true))
+    try treeOrderTests(root.appendingPathComponent("排序",isDirectory:true))
     let dir = root
     let fm = FileManager.default
-    try fm.createDirectory(at:dir.appendingPathComponent("子文件夹"),withIntermediateDirectories:true)
+    try fm.createDirectory(at:dir.appendingPathComponent("01 子文件夹"),withIntermediateDirectories:true)
     let library = Library()
     library.open(dir)
     for ext in ["md","html","txt"] {
@@ -28,7 +29,7 @@ func fileTests(_ root:URL) throws {
     }
     precondition(library.notes.count == 3)
     let entries = try Entry.children(dir)
-    precondition(entries.first?.folder == true && entries.count == 4)
+    precondition(entries.first?.name == "01 子文件夹" && entries.count == 4)
     print("Folder, tabs, round-trip OK")
     let first = entries[0].url
     let second = first.appendingPathComponent("下一层",isDirectory:true)
@@ -135,7 +136,7 @@ func fileTests(_ root:URL) throws {
     precondition(session.notes.map(\.kind) == [.code,.pdf] && session.current?.kind == .pdf)
     precondition(Kind(formats.appendingPathComponent("不支持.bin")) == nil)
     print("PASS  File associations, UTF-8 editing, read-only protection, search, links & mixed tabs")
-    let invalid = dir.appendingPathComponent("子文件夹/错误编码.txt")
+    let invalid = first.appendingPathComponent("错误编码.txt")
     try Data([0xff,0xfe,0x00]).write(to:invalid)
     do { _ = try Note(invalid); fatalError() } catch { print("invalid UTF-8 rejected") }
 
@@ -144,6 +145,61 @@ func fileTests(_ root:URL) throws {
     let body = quickPage(source).components(separatedBy:"</style>").last!
 
     precondition(body.contains("<h1>Leaf</h1>") && body.contains("<strong>文本</strong>") && body.contains("<table>") && !body.contains("<script>"))
+}
+
+private func treeOrderTests(_ root:URL) throws {
+    let fm = FileManager.default
+    let home = root.appendingPathComponent("00 首页.html")
+    let folder = root.appendingPathComponent("2 目录",isDirectory:true)
+    let file = root.appendingPathComponent("10 笔记.md")
+    let child = folder.appendingPathComponent(file.lastPathComponent)
+    let index = folder.appendingPathComponent("01 目录.md")
+    try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+    defer {try? fm.removeItem(at:root)}
+    for url in [home,file,child,index] {try Data("test".utf8).write(to:url)}
+    let lib = Library()
+    lib.addFolders([root,folder])
+    var tree = TreeListing()
+    func check(_ expected:[URL],_ sort:TreeOrder.Sort = .name,foldersFirst:Bool = false) {
+        tree = TreeListing(root:root,expanded:[folder],generation:0,previous:tree,pins:lib.treePins,
+                           order:TreeOrder(sort:sort,foldersFirst:foldersFirst))
+        precondition(tree.rows.map(\.id) == expected)
+    }
+    check([home,folder,index,child,file])
+    check([file,folder,child,index,home],.reverseName)
+    check([folder,child,index,file,home],.reverseName,foldersFirst:true)
+    let now = Date()
+    for (i,url) in [folder,home,file,index,child].enumerated() {
+        try fm.setAttributes([.creationDate:now.addingTimeInterval(Double(i*60-3600))],ofItemAtPath:url.path)
+    }
+    for (i,url) in [file,folder,home,child,index].enumerated() {
+        try fm.setAttributes([.modificationDate:now.addingTimeInterval(Double(i*60-600))],ofItemAtPath:url.path)
+    }
+    check([home,folder,index,child,file],.newest)
+    check([file,folder,child,index,home],.oldest)
+    check([file,home,folder,child,index],.created)
+    let tie = now.addingTimeInterval(-60)
+    for url in [file,home] {try fm.setAttributes([.modificationDate:tie],ofItemAtPath:url.path)}
+    check([home,file,folder,index,child],.newest)
+    lib.toggleTreePin(file)
+    check([file,folder,index,child,home],.newest,foldersFirst:true)
+    check([file,home,folder,index,child])
+    lib.toggleTreePin(folder)
+    lib.toggleTreePin(child)
+    check([folder,child,index,file,home])
+    check([file,folder,child,index,home],.reverseName)
+    check([folder,child,index,file,home],.reverseName,foldersFirst:true)
+    check([folder,child,index,file,home])
+    precondition(lib.sidebarRoots == [folder,root] && lib.roots == [root,folder])
+    precondition(lib.favorites.isEmpty && lib.pinned.isEmpty)
+    let restored = Library()
+    precondition(restored.treePins == lib.treePins)
+    let fresh = TreeListing(root:root,expanded:[folder],generation:1,previous:tree,pins:restored.treePins)
+    precondition(fresh.rows.map(\.id) == tree.rows.map(\.id))
+    for url in [folder,file,child] {lib.toggleTreePin(url)}
+    check([home,folder,index,child,file])
+    precondition(Library().treePins.isEmpty && lib.sidebarRoots == lib.roots)
+    print("PASS  Five tree orders, date ties, folders first, nested and root pins, cache, persistence and unpin")
 }
 
 private func externalOpenTests(_ folder:URL) throws {

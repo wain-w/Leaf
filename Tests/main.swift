@@ -31,6 +31,7 @@ let app = NSApplication.shared
 let suites: [(String,(URL) throws -> Void)] = [
     ("Files & Quick Look",fileTests),
     ("Local resources",renderTests),
+    ("External document refresh",refreshTests),
     ("Editor & navigation",editorTests),
     ("Search, links & diagrams",workspaceTests),
     ("Reading workspace",readingTests)
@@ -38,7 +39,7 @@ let suites: [(String,(URL) throws -> Void)] = [
 let fm = FileManager.default
 let scratch = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
 func resetTestDefaults() {
-    for key in ["leafFolders","lastFile","lastFolder","lastFolderPath","lastTabs","selectedTab","leafTheme","leafReading","leafPinned","leafFavorites","leafCollapsed","leafExpanded","leafMissing"] { UserDefaults.standard.removeObject(forKey:key) }
+    for key in ["leafFolders","lastFile","lastFolder","lastFolderPath","lastTabs","selectedTab","leafTheme","leafReading","leafPinned","leafTreePins","leafFavorites","leafCollapsed","leafExpanded","leafMissing"] { UserDefaults.standard.removeObject(forKey:key) }
 }
 resetTestDefaults()
 defer {

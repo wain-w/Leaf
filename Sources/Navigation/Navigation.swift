@@ -157,8 +157,18 @@ const LeafScroll = (() => {
     }
     let lines=0;
     return {
-        start(sourceLines,count,offset) {
-            titles=sourceLines; lines=count; build(); move(offset,true);
+        bookmark() {
+            const heading = headings[active()];
+            if (!heading || scrollY < 1 || top(heading) > scrollY + 28) return {};
+            return {title:heading.textContent,delta:scrollY-top(heading)};
+        },
+        start(sourceLines,count,offset,mark) {
+            titles=sourceLines; lines=count; build();
+            if (mark?.title) {
+                const matches = headings.filter(h=>h.textContent===mark.title);
+                if (matches.length===1) offset = Math.max(0,top(matches[0])+mark.delta);
+            }
+            move(offset,true);
             if (offset>0) window.webkit.messageHandlers.position.postMessage([offset,active()]);
             addEventListener('scroll',()=>report(),{passive:true});
             new ResizeObserver(build).observe(document.body);

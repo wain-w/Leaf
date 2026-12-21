@@ -4,6 +4,8 @@ struct FolderSidebar:View {
     @ObservedObject var lib:Library
     @Environment(\.leafPalette) private var colors
     @AppStorage("leafSidebarWidth") private var preferred = 205.0
+    @AppStorage("leafTreeSort") private var sort = TreeOrder.Sort.name
+    @AppStorage("leafFoldersFirst") private var foldersFirst = false
     @State private var dragging:CGFloat?
     @State private var hovering = false
     let available:CGFloat
@@ -38,25 +40,45 @@ struct FolderSidebar:View {
             }
     }
 
+    private var sortMenu:some View {
+        Menu {
+            Picker("排序方式",selection:$sort) {
+                ForEach(TreeOrder.Sort.allCases,id:\.self) {option in
+                    Text(option.rawValue).tag(option)
+                }
+            }.pickerStyle(.inline).labelsHidden()
+            Divider()
+            Toggle("文件夹优先",isOn:$foldersFirst)
+        } label:{
+            HStack(spacing:3) {
+                Image(systemName:"arrow.up.arrow.down").font(.system(size:13,weight:.medium))
+                if clamped(dragging ?? preferred) >= 215 {Text("排序").font(.system(size:12))}
+            }.frame(minWidth:28,minHeight:26)
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("排序").help("排序 · \(sort.rawValue)")
+    }
+
     var body:some View {
+        let width = clamped(dragging ?? preferred)
         HStack(spacing:0) {
             VStack(spacing:0) {
-                HStack(spacing:5) {
+                HStack(spacing:0) {
                     Text("文件夹").font(.system(size:12,weight:.semibold))
-                    Text("\(lib.roots.count)").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
+                    if width >= 195 {Text("\(lib.roots.count)").font(.caption).foregroundStyle(.secondary).padding(.leading,5)}
+                    Spacer(minLength:0)
                     Tool(icon:"magnifyingglass",label:"快速打开  ⌘P"){lib.quickOpen = true}
                     Tool(icon:"plus",label:"添加文件夹  ⇧⌘O"){lib.choose(true)}
+                    sortMenu
                     Tool(icon:"arrow.clockwise",label:"刷新文件列表"){lib.generation += 1}
-                }.padding(.leading,14).padding(.trailing,5).frame(height:36)
+                }.padding(.leading,width < 195 ? 8 : 14).padding(.trailing,5).frame(height:36)
                 FolderSearch(lib:lib)
                 if lib.query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                     ScrollViewReader {proxy in
                         ScrollView {
                             VStack(spacing:4) {
                                 SidebarShortcuts(lib:lib)
-                                ForEach(lib.roots,id:\.self) {folder in
-                                    FolderGroup(lib:lib,proxy:proxy,folder:folder)
+                                ForEach(lib.sidebarRoots,id:\.self) {folder in
+                                    FolderGroup(lib:lib,proxy:proxy,folder:folder,order:TreeOrder(sort:sort,foldersFirst:foldersFirst))
                                 }
                                 if lib.roots.isEmpty {
                                     Button("添加文件夹"){lib.choose(true)}.padding(.top,12)
@@ -72,7 +94,7 @@ struct FolderSidebar:View {
                     Spacer()
                     Text(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Leaf").foregroundStyle(.secondary)
                 }.font(.caption).padding(.horizontal,16).frame(height:28)
-            }.frame(width:clamped(dragging ?? preferred)).background(colors.side)
+            }.frame(width:width).background(colors.side)
             handle
         }
     }
@@ -84,6 +106,7 @@ private struct FolderGroup:View {
     private var open:Bool {!lib.collapsed.contains(folder)}
     let proxy:ScrollViewProxy
     let folder:URL
+    let order:TreeOrder
     var body:some View {
         VStack(spacing:2) {
             HStack(spacing:3) {
@@ -95,14 +118,15 @@ private struct FolderGroup:View {
                         Image(systemName:"folder.fill").foregroundStyle(colors.tint)
                         Text(folder.lastPathComponent).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength:0)
+                        if lib.treePins.contains(folder.path) {TreePinIcon()}
                     }.frame(height:30).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(folder.path)
-                    .contextMenu {FavoriteAction(lib:lib,url:folder)}
+                    .contextMenu {TreeActions(lib:lib,url:folder)}
                 Tool(icon:"minus.circle",label:"从侧栏移除「\(folder.lastPathComponent)」，不删除文件") {
                     lib.removeFolder(folder)
                 }.foregroundStyle(.secondary)
             }.padding(.leading,6).background(colors.tint.opacity(0.07),in:RoundedRectangle(cornerRadius:6))
-            if open { Tree(lib:lib,folder:folder,proxy:proxy) }
+            if open { Tree(lib:lib,folder:folder,order:order,proxy:proxy) }
         }
     }
 }
@@ -134,6 +158,23 @@ private struct SidebarGrip:NSViewRepresentable {
             if let offset {resize?(event.locationInWindow.x - offset,true)}
             offset = nil
         }
+    }
+}
+
+struct TreePinIcon:View {
+    @Environment(\.leafPalette) private var colors
+    var body:some View {
+        Image(systemName:"pin.fill").font(.caption).foregroundStyle(colors.tint).accessibilityLabel("已置顶")
+    }
+}
+
+struct TreeActions:View {
+    @ObservedObject var lib:Library
+    let url:URL
+    var body:some View {
+        let pinned = lib.treePins.contains(url.path)
+        Button(pinned ? "取消置顶" : "置顶",systemImage:pinned ? "pin.slash" : "pin") {lib.toggleTreePin(url)}
+        FavoriteAction(lib:lib,url:url)
     }
 }
 

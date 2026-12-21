@@ -61,7 +61,7 @@ final class Note: ObservableObject, Identifiable {
     var name:String { url.lastPathComponent }
     @Published var text:String {
         didSet {
-            index = DocumentIndex(text,kind)
+            index = preparedIndex ?? DocumentIndex(text,kind)
             revision += 1
             countCache = nil
             dirty = !text.utf8.elementsEqual(saved.utf8)
@@ -92,9 +92,15 @@ final class Note: ObservableObject, Identifiable {
         countCache = count
         return count
     }
-    private var original:Data
-    private let bom:Bool
-    private let crlf:Bool
+    private(set) var original:Data
+    private var bom:Bool
+    private var crlf:Bool
+    private var preparedIndex:DocumentIndex?
+    private(set) var savedVersion = 0
+    @Published var notice:FileNotice?
+    @Published var reloadID = 0
+    var ignoredChange:FileStamp?
+    var htmlFragment:String?
     private(set) var dirty = false
     var selection = NSRange(location:0,length:0)
     var editOffset = NSPoint.zero
@@ -124,6 +130,24 @@ final class Note: ObservableObject, Identifiable {
         let crlf = source.utf8.contains(13) && source.contains("\r\n") && !source.replacingOccurrences(of:"\r\n",with:"").contains("\n")
         return (crlf ? source.replacingOccurrences(of:"\r\n",with:"\n") : source,bom,crlf)
     }
+    func replaceFromDisk(_ snapshot:DiskText) {
+        let editor = navigation.editor
+        let range = editor?.view?.selectedRange() ?? selection
+        let length = snapshot.text.utf16.count
+        selection = NSMaxRange(range) <= length ? range : NSRange(location:min(range.location,length),length:0)
+        original = snapshot.data
+        bom = snapshot.bom
+        crlf = snapshot.crlf
+        saved = snapshot.text
+        preparedIndex = snapshot.index
+        text = snapshot.text
+        preparedIndex = nil
+        navigation.searchSelection = nil
+        navigation.active = min(navigation.active,max(0,index.headings.count-1))
+        editor?.reloadText()
+        reloadID += 1
+    }
+
     func write() throws {
         guard kind.editable else {throw problem("此格式仅支持只读预览。")}
         guard dirty else { return }
@@ -132,6 +156,9 @@ final class Note: ObservableObject, Identifiable {
         let data = encoded()
         try data.write(to:url,options:.atomic)
         original = data
+        savedVersion += 1
+        notice = nil
+        ignoredChange = nil
         saved = text
         dirty = false
     }
@@ -141,23 +168,50 @@ final class Note: ObservableObject, Identifiable {
     }
 }
 
+struct TreeOrder:Equatable {
+    enum Sort:String,CaseIterable {
+        case name = "名称升序", reverseName = "名称降序"
+        case newest = "修改时间（最新优先）", oldest = "修改时间（最早优先）"
+        case created = "创建时间（最新优先）"
+    }
+    var sort:Sort = .name
+    var foldersFirst = false
+
+    func precedes(_ a:Entry,_ b:Entry) -> Bool {
+        if foldersFirst && a.folder != b.folder {return a.folder}
+        if sort != .name && sort != .reverseName && a.date != b.date {
+            guard let left = a.date else {return false}
+            guard let right = b.date else {return true}
+            return sort == .oldest ? left < right : left > right
+        }
+        return a.name.localizedStandardCompare(b.name) == (sort == .reverseName ? .orderedDescending : .orderedAscending)
+    }
+}
+
 struct Entry: Identifiable {
     let url: URL
     let folder: Bool
+    let date:Date?
     var id:URL { url }
     var name:String { url.lastPathComponent }
-    static func children(_ directory:URL, sorted:Bool = true) throws -> [Entry] {
-        let keys:[URLResourceKey] = [.isDirectoryKey,.isPackageKey,.isRegularFileKey,.isSymbolicLinkKey]
+    static func children(_ directory:URL, order:TreeOrder? = TreeOrder()) throws -> [Entry] {
+        var keys:[URLResourceKey] = [.isDirectoryKey,.isPackageKey,.isRegularFileKey,.isSymbolicLinkKey]
+        switch order?.sort {
+        case .newest,.oldest: keys.append(.contentModificationDateKey)
+        case .created: keys.append(.creationDateKey)
+        default: break
+        }
         let files = try FileManager.default.contentsOfDirectory(at:directory,includingPropertiesForKeys:keys,options:.skipsHiddenFiles)
         let requested = Set(keys)
         let entries = files.compactMap { url -> Entry? in
             guard !Task.isCancelled, let v = try? url.resourceValues(forKeys:requested), v.isPackage != true, v.isSymbolicLink != true else { return nil }
-            if v.isDirectory == true { return Entry(url:url.standardizedFileURL,folder:true) }
-            if v.isRegularFile == true && Kind(url) != nil { return Entry(url:url.standardizedFileURL,folder:false) }
-            return nil
+            let folder = v.isDirectory == true
+            guard folder || (v.isRegularFile == true && Kind(url) != nil) else {return nil}
+            let date = order?.sort == .created ? v.creationDate : v.contentModificationDate
+            return Entry(url:url.standardizedFileURL,folder:folder,date:date)
         }
-        guard sorted else {return entries}
-        return entries.sorted { $0.folder == $1.folder ? $0.name.localizedStandardCompare($1.name) == .orderedAscending : $0.folder }
+        guard let order else {return entries}
+        return entries.sorted(by:order.precedes)
     }
     // Visit each directory once, including when roots overlap. Stop at the search limit.
     static func walk(_ roots:[URL],sorted:Bool,visit:(Entry) throws -> Bool) rethrows -> Int {
@@ -165,7 +219,7 @@ struct Entry: Identifiable {
         var skipped = 0
         while !Task.isCancelled,let folder = pending.popLast() {
             guard seen.insert(folder).inserted else {continue}
-            guard let items = try? children(folder,sorted:sorted) else {skipped += 1; continue}
+            guard let items = try? children(folder,order:sorted ? TreeOrder() : nil) else {skipped += 1; continue}
             for entry in items {
                 if Task.isCancelled {return skipped}
                 if entry.folder {pending.append(entry.url)}
@@ -188,17 +242,29 @@ struct TreeListing {
     private(set) var rows:[Row] = []
     private(set) var message = ""
     private var generation = -1
+    private var order = TreeOrder()
 
     init() {}
-    init(root:URL, expanded:Set<URL>, generation:Int, previous:TreeListing) {
+    // Keep the cached order intact when pins change.
+    static func pinnedFirst<T>(_ items:[T], pins:Set<String>, url:(T)->URL) -> [T] {
+        guard !pins.isEmpty else {return items}
+        var first:[T] = [], rest:[T] = []
+        for item in items {
+            if pins.contains(url(item).path) {first.append(item)} else {rest.append(item)}
+        }
+        return first + rest
+    }
+
+    init(root:URL, expanded:Set<URL>, generation:Int, previous:TreeListing, pins:Set<String> = [], order:TreeOrder = TreeOrder()) {
         self.generation = generation
-        let cache = previous.generation == generation ? previous.children : [:]
+        self.order = order
+        let cache = previous.generation == generation && previous.order == order ? previous.children : [:]
         func append(_ folder:URL, depth:Int) -> String? {
             guard !Task.isCancelled else {return nil}
-            guard let entries = cache[folder] ?? (try? Entry.children(folder)) else {return "无法读取文件夹"}
+            guard let entries = cache[folder] ?? (try? Entry.children(folder,order:order)) else {return "无法读取文件夹"}
             children[folder] = entries
             if entries.isEmpty {return "没有可显示的文件"}
-            for entry in entries {
+            for entry in Self.pinnedFirst(entries,pins:pins,url:\.url) {
                 let index = rows.count
                 rows.append(Row(entry:entry,depth:depth))
                 if entry.folder && expanded.contains(entry.url) {
@@ -229,6 +295,7 @@ enum WorkspaceTab:Identifiable {
 }
 
 final class Library: ObservableObject {
+    let refresh = FileRefresh()
     @Published var query = ""
     @Published var searchFocus:UUID?
     @Published private(set) var roots:[URL] = []
@@ -248,6 +315,12 @@ final class Library: ObservableObject {
     private weak var lastDocument:Note?
     var tabFrames:[UUID:CGRect] = [:]
     @Published var pinned:Set<UUID> = []
+    @Published private(set) var treePins = Set(UserDefaults.standard.stringArray(forKey:"leafTreePins") ?? [])
+    var sidebarRoots:[URL] {TreeListing.pinnedFirst(roots,pins:treePins) {$0}}
+    func toggleTreePin(_ url:URL) {
+        treePins.formSymmetricDifference([url.path])
+        UserDefaults.standard.set(Array(treePins),forKey:"leafTreePins")
+    }
     @Published var favorites = (UserDefaults.standard.stringArray(forKey:"leafFavorites") ?? []).map {URL(fileURLWithPath:$0)} {
         didSet {UserDefaults.standard.set(favorites.map {$0.path + ($0.hasDirectoryPath && $0.path != "/" ? "/" : "")},forKey:"leafFavorites")}
     }

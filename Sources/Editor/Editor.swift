@@ -17,6 +17,20 @@ struct Editor:NSViewRepresentable {
         var receiving = false
         var initialized = false
         init(_ note:Note) { self.note = note }
+        func reloadText() {
+            guard let view else {return}
+            let top = view.visibleRect.minY
+            initialized = false
+            view.breakUndoCoalescing()
+            view.string = note.text
+            view.undoManager?.removeAllActions()
+            view.setSelectedRange(note.selection)
+            writing.changed(note.index,note.index,storage:nil)
+            updateStyle()
+            if let box = view.textContainer { view.layoutManager?.ensureLayout(for:box) }
+            move(to:top)
+            initialized = true
+        }
         func textDidChange(_ notification:Notification) {
             guard let view else {return}
             let previous = note.index

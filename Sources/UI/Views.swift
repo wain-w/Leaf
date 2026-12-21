@@ -18,15 +18,18 @@ struct Tree:View {
     @Environment(\.leafPalette) private var colors
     @ObservedObject var lib:Library
     let folder:URL
+    let order:TreeOrder
     private struct LoadKey:Equatable {
         let generation:Int
         let expanded:Set<URL>
+        let pins:Set<String>
+        let order:TreeOrder
     }
     @State private var listing = TreeListing()
     let proxy:ScrollViewProxy
     private var expanded:Set<URL> {lib.expanded[folder] ?? []}
     var body:some View {
-        let key = LoadKey(generation:lib.generation,expanded:expanded)
+        let key = LoadKey(generation:lib.generation,expanded:expanded,pins:lib.treePins,order:order)
         // Nesting lazy stacks here makes SwiftUI estimate heights for entire subtrees.
         LazyVStack(alignment:.leading,spacing:2) {
             if !listing.message.isEmpty {
@@ -51,6 +54,7 @@ struct Tree:View {
                             .foregroundStyle(active ? colors.tint : .secondary)
                         Text(item.name).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength:0)
+                        if key.pins.contains(item.url.path) {TreePinIcon()}
                         if let hint = row.hint {
                             Image(systemName:"info.circle").foregroundStyle(.secondary).help(hint).accessibilityLabel(hint)
                         }
@@ -60,13 +64,13 @@ struct Tree:View {
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.name)
                     .contextMenu {
-                        FavoriteAction(lib:lib,url:item.url)
+                        TreeActions(lib:lib,url:item.url)
                         if !item.folder {OpenWithAction(lib:lib,url:item.url)}
                     }
             }
         }.task(id:key) {
             guard let result = try? await readInBackground({ [folder,previous = listing] in
-                TreeListing(root:folder,expanded:key.expanded,generation:key.generation,previous:previous)
+                TreeListing(root:folder,expanded:key.expanded,generation:key.generation,previous:previous,pins:key.pins,order:key.order)
             }) else {return}
             listing = result
             if let url = lib.revealTarget, url == folder || result.rows.contains(where:{$0.id == url}) {
@@ -114,6 +118,7 @@ private struct TabLabel:View {
             .contentShape(Rectangle()).onTapGesture {lib.selected = tab}.onHover {hover = $0}
             .help(detail)
             .contextMenu {
+                Button("重新加载"){lib.reload(tab)}
                 Button(lib.pinned.contains(tab.id) ? "取消固定" : "固定标签页"){lib.pin(tab)}
                 if let note = tab.note {
                     FavoriteAction(lib:lib,url:note.url)
@@ -227,6 +232,32 @@ struct Document:View {
     }
 }
 
+private struct ReloadNotice:View {
+    let lib:Library
+    @ObservedObject var note:Note
+    var body:some View {
+        if let notice = note.notice {
+            HStack {
+                Image(systemName:"exclamationmark.triangle").foregroundStyle(.orange)
+                switch notice {
+                case .conflict:
+                    Text("外部文件已更新，Leaf 中的修改尚未保存。")
+                    Spacer()
+                    Button("保留编辑"){lib.refresh.keepDraft(note)}
+                case .unavailable(let message):
+                    Text(message)
+                    Spacer()
+                }
+                if note.kind.editable {Button("存储副本…"){lib.create(note)}}
+                Button("重新加载"){lib.reload(.file(note))}
+            }
+            .font(.callout).padding(.horizontal,12).padding(.vertical,7)
+            .background(.orange.opacity(0.09))
+            Divider()
+        }
+    }
+}
+
 struct Workspace:View {
     @Environment(\.colorScheme) private var scheme
     private var colors:Palette {lib.theme.palette(scheme)}
@@ -243,6 +274,7 @@ struct Workspace:View {
                 if let browser = lib.browser {
                     WebControls(session:browser)
                 } else if let n = lib.current {
+                    Tool(icon:"arrow.clockwise",label:"重新加载当前文档  ⌘R"){lib.reload(.file(n))}
                     if n.kind == .html {
                         Tool(icon:"safari",label:"用默认浏览器打开"){lib.openInBrowser(n.url)}
                     }
@@ -284,6 +316,7 @@ struct Workspace:View {
                                 .onChange(of:lib.tabs.map(\.id)){proxy.scrollTo(selected.id)}
                             }.frame(height:36).background(colors.chrome)
                             Divider()
+                            if let note = lib.current {ReloadNotice(lib:lib,note:note)}
                             if let focus = lib.findFocus {
                                 DocumentFind(lib:lib,focus:focus).id(selected.id)
                                 Divider()
@@ -329,6 +362,9 @@ struct Workspace:View {
         }.tint(colors.tint)
         .environment(\.leafPalette,colors)
         .environment(\.colorScheme,colors.dark ? .dark:.light)
+        .onChange(of:lib.current?.id,initial:true){lib.refresh.select(lib.current)}
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in lib.refresh.check()}
+        .onDisappear {lib.refresh.select(nil)}
         .sheet(isPresented:$lib.quickOpen) {QuickOpen(lib:lib).environment(\.leafPalette,colors)}
         .dropDestination(for:URL.self) {urls,_ in
             let files = urls.filter(\.isFileURL)
