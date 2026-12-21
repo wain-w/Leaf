@@ -99,7 +99,7 @@ private struct TabLabel:View {
         }.padding(.horizontal,12).frame(maxWidth:255).frame(height:36)
             .background(active ? colors.page : hover ? colors.page.opacity(0.5):.clear)
             .overlay(alignment:.top){ if active {colors.tint.frame(height:2)} }
-            .overlay(alignment:.trailing){Divider()}
+            .overlay(alignment:.trailing){Color(nsColor:.separatorColor).frame(width:1)}
             .contentShape(Rectangle()).onTapGesture {lib.selected = tab}.onHover {hover = $0}
             .help(detail)
             .contextMenu {

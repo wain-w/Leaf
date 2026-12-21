@@ -2,13 +2,13 @@
 
 Leaf 是一款轻量的 macOS 本地文档阅读器和编辑器。把几个笔记目录一起放进侧栏，就能跨目录搜索、分屏编辑 Markdown、预览 HTML，并在同一窗口的不同标签里对照原文和网页。文件保留在原来的位置，无需导入。
 
-**1.5.1 · macOS 14 及以上 · SwiftUI、AppKit 和 WebKit**
+**1.5.2 · macOS 14 及以上 · SwiftUI、AppKit 和 WebKit**
 
 [安装与更新](#安装与更新) · [试用示例](#试用示例) · [文件格式](#文件格式) · [查找与导航](#查找与导航) · [快捷键](#快捷键) · [本地开发](#本地开发)
 
 ## 安装与更新
 
-**[下载 Leaf 1.5.1 通用安装包](https://github.com/wain-w/Leaf/releases/download/v1.5.1/Leaf-1.5.1-universal.dmg)** · [版本说明与校验值](https://github.com/wain-w/Leaf/releases/tag/v1.5.1)
+**[下载 Leaf 1.5.2 通用安装包](https://github.com/wain-w/Leaf/releases/download/v1.5.2/Leaf-1.5.2-universal.dmg)** · [版本说明与校验值](https://github.com/wain-w/Leaf/releases/tag/v1.5.2)
 
 1. 更新前请保存文档，按 `⌘Q` 退出旧版 Leaf。
 2. 打开 DMG，把 Leaf.app 拖到 Applications（应用程序）文件夹。推出磁盘映像后，从「应用程序」打开 Leaf。
