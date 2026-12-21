@@ -20,7 +20,11 @@ func renderTests(_ root:URL) throws {
     let html = """
     <!doctype html><title>static</title><link rel="stylesheet" href="theme.css">
     <h1></h1><img src="测试图.png"><noscript><style>h1{display:none}</style>备用</noscript>
-    <script src="script.js"></script><script>document.querySelector('h1').textContent='功能树'</script>
+    <a href="#browse/group">目录</a><output></output>
+    <script src="script.js"></script><script>
+    document.querySelector('h1').textContent='功能树'
+    addEventListener('hashchange', () => document.querySelector('output').value = location.hash)
+    </script>
     """
     let samples = [("html",html),("htm",html),("md","# 样例\n\n![](测试图.png)"),("txt","<b>普通文本</b>")]
     let window = NSWindow(contentRect:NSRect(x:0,y:0,width:780,height:550),styleMask:[.titled],backing:.buffered,defer:false)
@@ -34,11 +38,19 @@ func renderTests(_ root:URL) throws {
         let view = try requireWeb(note)
         let isHTML = ext == "html" || ext == "htm"
         precondition(view.configuration.defaultWebpagePreferences.allowsContentJavaScript == isHTML)
+        if isHTML || ext == "md" {
+            precondition(evaluate(view,"LeafPage.handlesLink('#browse/group')") as? Bool == !isHTML)
+            precondition(evaluate(view,"LeafPage.handlesLink('next.html#more') && !LeafPage.handlesLink('https://example.org/#more')") as? Bool == true)
+        }
         let body = evaluate(view,"document.body.innerText") as! String
         if isHTML {
             precondition(body.contains("功能树") && !body.contains("备用"))
             precondition(evaluate(view,"document.title") as? String == "interactive")
             precondition(evaluate(view,"getComputedStyle(document.querySelector('h1')).color") as? String == "rgb(10, 99, 70)")
+            _ = evaluate(view,"document.querySelector('a').click(); 1")
+            waitFor("HTML 页内跳转触发 hashchange") {
+                evaluate(view,"document.querySelector('output').value === '#browse/group'") as? Bool == true
+            }
             note.text = html.replacingOccurrences(of:"功能树",with:"新内容")
             waitFor("编辑后重新运行 HTML 脚本") {
                 evaluate(view,"document.body.innerText.includes('新内容')") as? Bool == true

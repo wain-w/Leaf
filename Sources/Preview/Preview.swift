@@ -243,7 +243,8 @@ struct Preview: NSViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = context.coordinator.allowsScripts
         config.userContentController.add(context.coordinator,contentWorld:.defaultClient,name:"position")
         config.userContentController.add(context.coordinator,contentWorld:.defaultClient,name:"documentLink")
-        config.userContentController.addUserScript(WKUserScript(source:scrollScript+"\n"+LocalPage.client,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:.defaultClient))
+        let script = scrollScript + "\nconst leafIsHTML = \(note.kind == .html);\n" + LocalPage.client
+        config.userContentController.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:.defaultClient))
         let view = WKWebView(frame:.zero,configuration:config)
         context.coordinator.web = view
         note.navigation.preview = context.coordinator

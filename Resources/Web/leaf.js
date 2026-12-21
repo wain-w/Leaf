@@ -1,10 +1,15 @@
 // This script lives in WebKit's client world, separate from HTML document scripts.
 const LeafPage = (() => {
+    function handlesLink(raw) {
+        // HTML needs native fragment navigation for hashchange, :target and history.
+        if (leafIsHTML && raw.startsWith('#')) return false;
+        return !!raw && !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(raw);
+    }
     document.addEventListener('click', event => {
         const a = event.target.closest?.('a[href]');
         if (!a || !event.isTrusted || event.button !== 0 || event.defaultPrevented) return;
         const raw = a.getAttribute('href').trim();
-        if (!raw || /^(?!file:)[a-z][a-z0-9+.-]*:/i.test(raw)) return;
+        if (!handlesLink(raw)) return;
         event.preventDefault();
         window.webkit.messageHandlers.documentLink.postMessage(raw);
     },true);
@@ -153,5 +158,5 @@ const LeafPage = (() => {
         }
         themeSheet.replaceSync(rules);
     }
-    return {patch,locate,diagrams,fit,theme};
+    return {patch,locate,diagrams,fit,theme,handlesLink};
 })();
