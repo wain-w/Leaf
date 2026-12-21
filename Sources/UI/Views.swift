@@ -59,7 +59,10 @@ struct Tree:View {
                     .background(active ? colors.tint.opacity(0.13):.clear,in:RoundedRectangle(cornerRadius:7))
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.name)
-                    .contextMenu {FavoriteAction(lib:lib,url:item.url)}
+                    .contextMenu {
+                        FavoriteAction(lib:lib,url:item.url)
+                        if !item.folder {OpenWithAction(lib:lib,url:item.url)}
+                    }
             }
         }.task(id:key) {
             guard let result = try? await readInBackground({ [folder,previous = listing] in
@@ -74,6 +77,14 @@ struct Tree:View {
                 }
             }
         }
+    }
+}
+
+struct OpenWithAction:View {
+    let lib:Library
+    let url:URL
+    var body:some View {
+        Button("用其他应用打开…"){lib.chooseApplication(url)}
     }
 }
 
@@ -107,6 +118,7 @@ private struct TabLabel:View {
                 if let note = tab.note {
                     FavoriteAction(lib:lib,url:note.url)
                     Divider()
+                    OpenWithAction(lib:lib,url:note.url)
                     Button("复制文件路径"){
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(note.url.path,forType:.string)
@@ -157,11 +169,6 @@ struct Controls:View {
     @ObservedObject var lib:Library
     @ObservedObject var note:Note
     var body:some View {
-        if note.kind == .html {
-            Button {lib.trust(note)} label:{
-                Label(note.interactive ? "交互已开":"启用交互",systemImage:note.interactive ? "bolt.fill":"bolt")
-            }.help("切换此页的 JavaScript")
-        }
         if note.mode == .split {
             Tool(icon:lib.sync ? "link" : "link.badge.plus",label:lib.sync ? "关闭同步滚动  ⌥⌘L" : "开启同步滚动  ⌥⌘L"){lib.sync.toggle()}
                 .foregroundStyle(lib.sync ? colors.tint : .secondary)
@@ -188,7 +195,7 @@ struct Document:View {
             HStack(spacing:0) {
                 if note.mode != .read { Editor(note:note,zoom:note.zoom,live:note.live).id(note.live).frame(minWidth:180,idealWidth:350,maxWidth:.infinity) }
                 if note.mode == .split { Divider() }
-                if note.mode == .read || note.mode == .split { Preview(note:note,zoom:note.zoom).id(note.interactive).frame(minWidth:180,idealWidth:350,maxWidth:.infinity) }
+                if note.mode == .read || note.mode == .split { Preview(note:note,zoom:note.zoom).frame(minWidth:180,idealWidth:350,maxWidth:.infinity) }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
             .onChange(of:note.mode) {lib.findFocus = nil}
             .onChange(of:lib.sync && note.mode == .split,initial:true) { _,linked in
@@ -236,6 +243,9 @@ struct Workspace:View {
                 if let browser = lib.browser {
                     WebControls(session:browser)
                 } else if let n = lib.current {
+                    if n.kind == .html {
+                        Tool(icon:"safari",label:"用默认浏览器打开"){lib.openInBrowser(n.url)}
+                    }
                     if n.kind.editable {
                         Controls(lib:lib,note:n)
                     } else {

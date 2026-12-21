@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 
 func fileTests(_ root:URL) throws {
+    try externalOpenTests(root.appendingPathComponent("外部打开",isDirectory:true))
     let dir = root
     let fm = FileManager.default
     try fm.createDirectory(at:dir.appendingPathComponent("子文件夹"),withIntermediateDirectories:true)
@@ -143,4 +144,44 @@ func fileTests(_ root:URL) throws {
     let body = quickPage(source).components(separatedBy:"</style>").last!
 
     precondition(body.contains("<h1>Leaf</h1>") && body.contains("<strong>文本</strong>") && body.contains("<table>") && !body.contains("<script>"))
+}
+
+private func externalOpenTests(_ folder:URL) throws {
+    let fm = FileManager.default
+    try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+    defer {try? fm.removeItem(at:folder)}
+    let lib = Library()
+    let html = folder.appendingPathComponent("测试 1.html"), pdf = folder.appendingPathComponent("附件.pdf")
+    try Data("原文".utf8).write(to:html)
+    try Data("%PDF-".utf8).write(to:pdf)
+    lib.open([html,pdf])
+    let note = lib.notes[0]
+    let leaf = Bundle(url:URL(fileURLWithPath:"build/Leaf.app"))!.bundleIdentifier!
+    let menu = lib.applicationMenu(html,excluding:leaf)
+    let choices = menu.items.compactMap {$0.representedObject as? (URL,URL?)}
+    precondition(!choices.isEmpty && choices.allSatisfy {$0.0 == html} && choices.last!.1 == nil)
+    let ids = choices.compactMap {$0.1.flatMap {Bundle(url:$0)?.bundleIdentifier}}
+    precondition(!ids.contains(leaf) && ids.count == Set(ids).count)
+    if let browser = Library.defaultBrowser {precondition(choices.first?.1 == browser)}
+    let attachment = try lib.externalFile(pdf) {_ in fatalError("只读文件不应提示保存")}
+    precondition(attachment == pdf)
+    note.text = "新内容"
+    let cancel = try lib.externalFile(html) {_ in 1}
+    let disk = try lib.externalFile(html) {_ in 2}
+    let original = try Data(contentsOf:html)
+    precondition(cancel == nil && disk == html && note.dirty && original == Data("原文".utf8))
+    let saved = try lib.externalFile(html) {_ in 0}
+    let updated = try Data(contentsOf:html)
+    precondition(saved == html && !note.dirty && updated == Data("新内容".utf8))
+    note.text = "草稿"
+    try Data("外部修改".utf8).write(to:html)
+    do { _ = try lib.externalFile(html) {_ in 0}; fatalError("未阻止冲突保存") } catch {}
+    let unchanged = try Data(contentsOf:html)
+    precondition(unchanged == Data("外部修改".utf8) && note.dirty)
+    try fm.removeItem(at:html)
+    for url in [html,folder] {
+        do { _ = try lib.externalFile(url) {_ in 2}; fatalError("未阻止无效文件") } catch {}
+    }
+    precondition(lib.current?.url == pdf && lib.notes.count == 2 && note.text == "草稿")
+    print("PASS  External apps, browser priority, draft choices, save conflicts and missing files")
 }

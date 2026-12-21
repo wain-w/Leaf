@@ -95,7 +95,8 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
     var offset:Double = 0
     var ready = false
     private var rendered:Int?
-    var js = false
+    private var reloadOnEdit = false
+    var allowsScripts:Bool { note.kind == .html }
     var revision = 0
     var mermaidLoaded = false
     private var fitted:Bool?
@@ -113,7 +114,7 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
             var headers = ["Cache-Control":"no-store","X-Content-Type-Options":"nosniff"]
             let data:Data
             if url.path == "/" {
-                let scripts = js ? "'unsafe-inline' leaf-local:" : "'none'"
+                let scripts = allowsScripts ? "'unsafe-inline' leaf-local:" : "'none'"
                 headers["Content-Security-Policy"] = "default-src 'none'; script-src \(scripts); style-src 'unsafe-inline' leaf-local:; img-src leaf-local: data: blob:; font-src leaf-local: data:; media-src leaf-local: data:; connect-src leaf-local:; base-uri 'none'; form-action 'none'"
                 headers["Content-Type"] = "text/html; charset=utf-8"
                 data = Data(html.utf8)
@@ -122,7 +123,7 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
                 let file = root.appendingPathComponent(url.path).standardizedFileURL.resolvingSymlinksInPath()
                 let ext = file.pathExtension.lowercased()
                 let allowed = ["css","jpg","jpeg","webp","gif","png","svg","avif","bmp","ico","woff","woff2","ttf","otf","mp3","mp4","mov","webm"]
-                guard file.path.hasPrefix(root.path + "/"), allowed.contains(ext) || (js && ["js","mjs","json"].contains(ext)),
+                guard file.path.hasPrefix(root.path + "/"), allowed.contains(ext) || (allowsScripts && ["js","mjs","json"].contains(ext)),
                       (try file.resourceValues(forKeys:[.isRegularFileKey])).isRegularFile == true
                 else { throw URLError(.noPermissionsToReadFile) }
                 let types = ["css":"text/css","js":"text/javascript","mjs":"text/javascript","svg":"image/svg+xml"]
@@ -187,7 +188,7 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
         applyWidth()
         let source = note.text, kind = note.kind
         let positions = kind == .md && note.mode == .split
-        guard sourcePositions != positions || rendered != note.revision || js != note.interactive else { return }
+        guard sourcePositions != positions || rendered != note.revision else { return }
         if let target = note.navigation.resumePreview {
             pending = target
             note.navigation.resumePreview = nil
@@ -195,23 +196,25 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
         sourcePositions = positions
         let first = rendered == nil
         rendered = note.revision
-        js = note.interactive
         revision += 1
         let version = revision
         DispatchQueue.global(qos:.userInitiated).asyncAfter(deadline:.now() + (first ? 0 : 0.18)) { [weak self,weak view] in
             guard DispatchQueue.main.sync(execute:{self?.revision == version}) else { return }
             let html = page(source,kind,positions:positions)
+            // Patching cannot rerun initialization or clear handlers left by a previous script.
+            let scripted = kind == .html && html.range(of:#"(?i)<script\b|\bonload\s*="#,options:.regularExpression) != nil
             DispatchQueue.main.async {
                 guard let self,let view, self.revision == version else { return }
                 let load = {
                     guard self.revision == version else { return }
+                    if self.ready {self.offset = self.note.readOffset}
+                    self.reloadOnEdit = scripted
                     self.ready = false
                     self.mermaidLoaded = false
                     self.html = html
                     view.load(URLRequest(url:self.origin,cachePolicy:.reloadIgnoringLocalCacheData))
                 }
-                // Interactive documents must re-run scripts in a fresh page.
-                if self.ready && !self.js {
+                if self.ready && !self.reloadOnEdit && !scripted {
                     let args:[String:Any] = ["source":html, "titles":self.note.index.headings.map(\.line), "count":self.note.index.starts.count]
                     view.callAsyncJavaScript("return LeafPage.patch(source,titles,count)",arguments:args,in:nil,in:.defaultClient) { result in
                         guard self.revision == version else {return}
@@ -219,14 +222,8 @@ final class LocalPage: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
                             self.html = html
                             self.afterRender()
                         } else {
-                            self.offset = self.note.readOffset
                             load()
                         }
-                    }
-                } else if self.ready {
-                    view.evaluateJavaScript("window.scrollY") { value,_ in
-                        if let y = value as? Double { self.offset = y }
-                        load()
                     }
                 } else { load() }
             }
@@ -243,7 +240,7 @@ struct Preview: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(context.coordinator,forURLScheme:"leaf-local")
-        config.defaultWebpagePreferences.allowsContentJavaScript = note.interactive
+        config.defaultWebpagePreferences.allowsContentJavaScript = context.coordinator.allowsScripts
         config.userContentController.add(context.coordinator,contentWorld:.defaultClient,name:"position")
         config.userContentController.add(context.coordinator,contentWorld:.defaultClient,name:"documentLink")
         config.userContentController.addUserScript(WKUserScript(source:scrollScript+"\n"+LocalPage.client,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:.defaultClient))

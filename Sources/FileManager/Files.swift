@@ -80,7 +80,6 @@ final class Note: ObservableObject, Identifiable {
             navigation.resumePreview = mode == .read && (oldValue != .split || kind == .md) ? heading : nil
         }
     }
-    @Published var interactive = false
     @Published var fitWidth = true
     @Published var zoom = 1.0
     func adjustZoom(_ step:Int) {zoom = min(2.5,max(0.6,zoom + Double(step)/10))}
@@ -525,9 +524,5 @@ final class Library: ObservableObject {
         let tab = tabs.remove(at:from)
         tabs.insert(tab,at:destination)
         rememberTabs()
-    }
-    func trust(_ n:Note) {
-        if n.interactive { n.interactive = false }
-        else if ask("允许此页面运行 JavaScript？","仅对可信的本地文件开启。脚本可以读取当前目录下允许的资源。关闭标签后失效。",["允许","取消"]) == 0 { n.interactive = true }
     }
 }

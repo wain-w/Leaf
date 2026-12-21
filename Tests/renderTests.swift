@@ -17,33 +17,46 @@ func renderTests(_ root:URL) throws {
     try Data("h1{color:rgb(10, 99, 70)}".utf8).write(to:dir.appendingPathComponent("theme.css"))
     try Data("document.title='interactive'".utf8).write(to:dir.appendingPathComponent("script.js"))
     try Data(contentsOf:URL(fileURLWithPath:"Tests/Fixture.png")).write(to:dir.appendingPathComponent("测试图.png"))
-    let html = "<!doctype html><title>static</title><link rel='stylesheet' href='theme.css'><h1>样例</h1><img src='测试图.png'><script src='script.js'></script>"
-    let samples = [("html",html,false),("html",html,true),("md","# 样例\n\n![](测试图.png)",false),("txt","<b>普通文本</b>",false)]
-    for (ext,text,js) in samples {
-        let start = Date()
+    let html = """
+    <!doctype html><title>static</title><link rel="stylesheet" href="theme.css">
+    <h1></h1><img src="测试图.png"><noscript><style>h1{display:none}</style>备用</noscript>
+    <script src="script.js"></script><script>document.querySelector('h1').textContent='功能树'</script>
+    """
+    let samples = [("html",html),("htm",html),("md","# 样例\n\n![](测试图.png)"),("txt","<b>普通文本</b>")]
+    let window = NSWindow(contentRect:NSRect(x:0,y:0,width:780,height:550),styleMask:[.titled],backing:.buffered,defer:false)
+    defer {window.orderOut(nil)}
+    for (ext,text) in samples {
         let file = dir.appendingPathComponent("input."+ext)
         try Data(text.utf8).write(to:file)
         let note = try Note(file)
-        note.interactive = js
-        let renderer = LocalPage(note)
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(renderer,forURLScheme:"leaf-local")
-        config.websiteDataStore = .nonPersistent()
-        config.defaultWebpagePreferences.allowsContentJavaScript = js
-        let view = WKWebView(frame:NSRect(x:0,y:0,width:780,height:550),configuration:config)
-        view.navigationDelegate = renderer
-        renderer.render(view)
-        var done = false, ok = false
-        while !renderer.ready && Date().timeIntervalSince(start)<5 {RunLoop.current.run(until:Date(timeIntervalSinceNow:0.01))}
-        view.evaluateJavaScript("[document.title,document.body.innerText,document.querySelector('img')?.naturalWidth||0,getComputedStyle(document.querySelector('h1')||document.body).color].join('|')") { result,error in
-            let r = result as? String ?? String(describing:error)
-            print(ext,js,r,Date().timeIntervalSince(start))
-            if ext == "html" {ok = r.hasPrefix(js ? "interactive":"static") && r.contains("128|rgb(10, 99, 70)")}
-            else if ext == "md" {ok = r.contains("样例") && r.contains("128|")}
-            else {ok = r.contains("<b>普通文本</b>")}
-            done = true
+        window.contentView = NSHostingView(rootView:Preview(note:note,zoom:1))
+        window.orderBack(nil)
+        let view = try requireWeb(note)
+        let isHTML = ext == "html" || ext == "htm"
+        precondition(view.configuration.defaultWebpagePreferences.allowsContentJavaScript == isHTML)
+        let body = evaluate(view,"document.body.innerText") as! String
+        if isHTML {
+            precondition(body.contains("功能树") && !body.contains("备用"))
+            precondition(evaluate(view,"document.title") as? String == "interactive")
+            precondition(evaluate(view,"getComputedStyle(document.querySelector('h1')).color") as? String == "rgb(10, 99, 70)")
+            note.text = html.replacingOccurrences(of:"功能树",with:"新内容")
+            waitFor("编辑后重新运行 HTML 脚本") {
+                evaluate(view,"document.body.innerText.includes('新内容')") as? Bool == true
+            }
+        } else if ext == "md" {precondition(body.contains("样例"))}
+        else {precondition(body.contains("<b>普通文本</b>"))}
+        if isHTML || ext == "md" {precondition(evaluate(view,"document.querySelector('img').naturalWidth") as? Int == 128)}
+        if ext == "html" {
+            for label in ["首次","修改"] {
+                note.text = #"<body onLoad = "document.querySelector('p').textContent='\#(label)'"><p>加载中</p>"#
+                waitFor("编辑后执行 onload") {
+                    evaluate(view,"document.querySelector('p')?.textContent || ''") as? String == label
+                }
+            }
+            note.text = "<p>静态正文</p>"
+            waitFor("移除页面脚本") {
+                evaluate(view,"document.body.innerText === '静态正文' && !document.body.onload") as? Bool == true
+            }
         }
-        while !done && Date().timeIntervalSince(start)<6 {RunLoop.current.run(until:Date(timeIntervalSinceNow:0.01))}
-        precondition(ok, "本地资源渲染异常")
     }
 }

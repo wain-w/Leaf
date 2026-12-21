@@ -172,7 +172,10 @@ private struct SidebarShortcuts:View {
                             .lineLimit(1).truncationMode(.middle).frame(maxWidth:.infinity,minHeight:27,alignment:.leading)
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).help(url.path)
-                        .contextMenu {FavoriteAction(lib:lib,url:url)}
+                        .contextMenu {
+                            FavoriteAction(lib:lib,url:url)
+                            if !url.hasDirectoryPath {OpenWithAction(lib:lib,url:url)}
+                        }
                 }
             } label:{
                 Label("收藏夹",systemImage:"star.fill").fontWeight(.semibold).frame(height:30)

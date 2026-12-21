@@ -32,6 +32,7 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuItemValidation {
         file.addItem(.separator())
         command(file,"保存","s",#selector(save))
         command(file,"存储副本…","s",#selector(copyNote),[.command,.shift])
+        command(file,"用其他应用打开…","o",#selector(openExternal),[.command,.control])
         command(file,"在访达中显示","r",#selector(reveal),[.command,.shift])
         command(file,"关闭标签页","w",#selector(closeTab))
         command(file,"重新打开关闭的标签页","t",#selector(reopen),[.command,.shift])
@@ -123,7 +124,7 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuItemValidation {
         case #selector(findPrevious), #selector(findNext): return lib.findFocus != nil
         case #selector(reopen): return !lib.closed.isEmpty
         case #selector(nextTab), #selector(previousTab): return lib.tabs.count > 1
-        case #selector(reveal): return lib.current != nil
+        case #selector(reveal), #selector(openExternal): return lib.current != nil
         case #selector(switchMode(_:)) where item.tag == Mode.allCases.firstIndex(of:.source): return lib.current?.kind == .md
         case #selector(save), #selector(copyNote), #selector(switchMode(_:)), #selector(toggleOutline),
              #selector(toggleSync), #selector(larger), #selector(smaller), #selector(resetZoom):
@@ -136,6 +137,7 @@ class App:NSObject,NSApplicationDelegate,NSWindowDelegate,NSMenuItemValidation {
     @objc func openFile(){lib.choose(false)}
     @objc func save(){if let n = lib.current { lib.save(n) }}
     @objc func copyNote(){if let n = lib.current { lib.create(n) }}
+    @objc func openExternal(){if let n = lib.current {lib.chooseApplication(n.url)}}
     @objc func reveal(){if let n = lib.current { NSWorkspace.shared.activateFileViewerSelecting([n.url]) }}
     @objc func closeTab(){
         if let tab = lib.selected {lib.close(tab)}

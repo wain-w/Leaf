@@ -15,10 +15,9 @@ div:nth-child(6) i{background:#206951}footer{font-size:13px;margin-top:18px;colo
 <p>本周读完 3 篇长文，为喜欢的段落写下 8 条笔记。</p>
 <section><button disabled>切换单位</button><strong>5 小时 30 分</strong>
 <figure><div>30<i style="height:45px"></i>一</div><div>50<i style="height:75px"></i>二</div><div>25<i style="height:37px"></i>三</div><div>45<i style="height:67px"></i>四</div><div>40<i style="height:60px"></i>五</div><div>80<i style="height:120px"></i>六</div><div>60<i style="height:90px"></i>日</div></figure></section>
-<footer>示例数据 · 开启上方「启用交互」后，可以切换时间单位。</footer></main>
+<footer>示例数据 · 点击「切换单位」查看总分钟数。</footer></main>
 <script>
 const button=document.querySelector("button"),total=document.querySelector("strong");
 button.disabled=false;
 button.onclick=()=>total.textContent=total.textContent.includes("小时")?"330 分钟":"5 小时 30 分";
-document.querySelector("footer").textContent="示例数据 · 已开启交互，点击「切换单位」试试看。";
 </script></html>

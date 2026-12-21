@@ -14,7 +14,7 @@ func readingTests(_ root:URL) throws {
     for url in [a,b,d,root.appendingPathComponent(".hidden.md"),root.appendingPathComponent("skip.bin")] {
         try Data(content.utf8).write(to:url)
     }
-    try Data("<h1>Leaf</h1><p style='height:3000px'>测试</p><p>Leaf</p>".utf8).write(to:c)
+    try Data("<h1></h1><script>document.querySelector('h1').textContent='Leaf'</script><p style='height:3000px'>测试</p><p>Leaf</p>".utf8).write(to:c)
     let index = QuickOpen.collect(roots:[root,group],preferred:[a,group])
     precondition(index.first == a && index.count == 4 && Set(index) == [a,b,c,d])
     precondition(QuickOpen.matches(index,"阅计") == [a,b])
@@ -49,7 +49,6 @@ func readingTests(_ root:URL) throws {
     lib.reopen()
     precondition(lib.current?.url == c)
     let html = lib.current!
-    html.interactive = true
     html.zoom = 1.2
     html.fitWidth = false
     lib.open(a)
@@ -70,7 +69,7 @@ func readingTests(_ root:URL) throws {
     precondition(reopened.notes.map(\.url) == [b,a,d,c] && reopened.pinned == [reopened.notes[0].id])
     precondition(reopened.notes[0].text == content && !reopened.notes[0].dirty)
     let recovered = reopened.current!
-    precondition(recovered.url == c && !recovered.interactive && !recovered.fitWidth && recovered.zoom == 1.2)
+    precondition(recovered.url == c && !recovered.fitWidth && recovered.zoom == 1.2)
     let source = reopened.notes[1]
     precondition(source.mode == .source && source.zoom == 1.3 && source.selection.location == 14 && source.editOffset.y == 250)
     print("PASS  Quick open, favorites, tree, pinned tabs, reorder, close, reopen and per-file state")
@@ -80,6 +79,7 @@ func readingTests(_ root:URL) throws {
     window.orderBack(nil)
     defer {window.orderOut(nil)}
     let web = try requireWeb(recovered)
+    precondition(evaluate(web,"document.querySelector('h1').textContent") as? String == "Leaf")
     func input(in view:NSView?) -> NSTextField? {
         if let field = view as? NSTextField,field.placeholderString == "在当前文档中查找" {return field}
         for child in view?.subviews ?? [] {if let field = input(in:child) {return field}}

@@ -138,7 +138,7 @@ func workspaceTests(_ root:URL) throws {
     let restored = Library()
     restored.restoreFolder()
     precondition(restored.notes.map { $0.url } == [file,other] && restored.current?.url == file)
-    precondition(restored.notes.allSatisfy { !$0.dirty && !$0.interactive })
+    precondition(restored.notes.allSatisfy { !$0.dirty })
     precondition(restored.tabs.count == 2 && restored.browser == nil)
     lib.close(.web(firstWeb))
     precondition(lib.browser === secondWeb && firstWeb.view.navigationDelegate == nil)
