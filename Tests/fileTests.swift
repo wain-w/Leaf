@@ -3,6 +3,7 @@ import WebKit
 
 func fileTests(_ root:URL) throws {
     try externalOpenTests(root.appendingPathComponent("外部打开",isDirectory:true))
+    try trashItemTests(root.appendingPathComponent("移除文件",isDirectory:true))
     try treeOrderTests(root.appendingPathComponent("排序",isDirectory:true))
     let dir = root
     let fm = FileManager.default
@@ -145,6 +146,104 @@ func fileTests(_ root:URL) throws {
     let body = quickPage(source).components(separatedBy:"</style>").last!
 
     precondition(body.contains("<h1>Leaf</h1>") && body.contains("<strong>文本</strong>") && body.contains("<table>") && !body.contains("<script>"))
+}
+
+private func trashItemTests(_ root:URL) throws {
+    let fm = FileManager.default
+    let folder = root.appendingPathComponent("其他",isDirectory:true)
+    try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+    defer {try? fm.removeItem(at:root)}
+    let file = root.appendingPathComponent("记录.md")
+    let other = folder.appendingPathComponent(file.lastPathComponent)
+    let link = root.appendingPathComponent("链接.md")
+    let pdf = root.appendingPathComponent("附件.pdf")
+    for url in [file,other,pdf] {try Data("原文".utf8).write(to:url)}
+    try fm.createSymbolicLink(at:link,withDestinationURL:file)
+    let lib = Library()
+    lib.addFolders([root])
+    lib.open(file)
+    lib.close(lib.tabs[0])
+    lib.open([file,other])
+    let note = lib.notes[0], keep = lib.notes[1]
+    lib.pin(lib.tabs[0])
+    lib.toggleFavorite(file)
+    lib.toggleTreePin(file)
+    let version = lib.generation
+    func blocked(_ url:URL,confirm:()->Bool = {fatalError("无效文件或草稿不应进入确认")}) {
+        do {
+            try lib.trashItem(url,confirm:confirm,move:{_ in fatalError("不应移走文件")})
+            fatalError("应提示用户")
+        } catch {}
+    }
+    blocked(URL(fileURLWithPath:"/",isDirectory:true))
+    blocked(fm.homeDirectoryForCurrentUser)
+    blocked(link)
+    blocked(root.appendingPathComponent("不存在.md"))
+    note.text += "草稿"
+    blocked(file)
+    precondition(note.dirty && note.text.hasSuffix("草稿"))
+    note.text = "原文"
+    blocked(file) {note.text = "确认时继续编辑";return true}
+    note.text = "原文"
+    blocked(file) {try! Data("其他应用替换了文件".utf8).write(to:file,options:.atomic);return true}
+    try lib.trashItem(file,confirm:{false},move:{_ in fatalError("取消后不应移走文件")})
+    do {
+        try lib.trashItem(file,confirm:{true},move:{_ in throw CocoaError(.fileWriteNoPermission)})
+        fatalError("操作失败后应提示")
+    } catch let error as CocoaError {precondition(error.code == .fileWriteNoPermission)}
+    precondition(lib.generation == version && lib.current === keep && lib.notes.count == 2)
+    precondition(lib.treePins.contains(file.path) && lib.favorites == [file] && lib.pinned.contains(note.id))
+    precondition(fm.fileExists(atPath:file.path) && lib.closed.count == 1)
+    // Keep simulated moves inside the disposable test directory.
+    func move(_ url:URL) throws {try fm.moveItem(at:url,to:folder.appendingPathComponent(UUID().uuidString))}
+    try lib.trashItem(file,confirm:{true},move:move)
+    precondition(lib.generation == version+1 && lib.current === keep && lib.notes.count == 1)
+    precondition(lib.closed.isEmpty && lib.positions[file.path] == nil && lib.pinned.isEmpty)
+    precondition(!fm.fileExists(atPath:file.path) && fm.fileExists(atPath:other.path))
+    let restored = Library()
+    restored.restoreFolder()
+    precondition(restored.notes.map(\.url) == [other] && restored.missing.isEmpty)
+    precondition(restored.treePins.isEmpty && restored.favorites.isEmpty && restored.positions[file.path] == nil)
+    try lib.trashItem(pdf,confirm:{true},move:move)
+    precondition(!fm.fileExists(atPath:pdf.path) && lib.current === keep)
+    try lib.trashItem(other,confirm:{true},move:move)
+    precondition(lib.tabs.isEmpty && lib.selected == nil && lib.closed.isEmpty)
+    print("PASS  Trash confirmation, drafts, replacement, errors, pins, favorites and session cleanup")
+
+    let target = root.appendingPathComponent("资料",isDirectory:true)
+    let nested = target.appendingPathComponent("子目录",isDirectory:true)
+    let sibling = root.appendingPathComponent("资料备份",isDirectory:true)
+    for dir in [nested,sibling] {try fm.createDirectory(at:dir,withIntermediateDirectories:true)}
+    let first = target.appendingPathComponent("笔记.md")
+    let child = nested.appendingPathComponent("记录.txt")
+    let saved = sibling.appendingPathComponent("笔记.md")
+    for url in [first,child,saved] {try Data("原文".utf8).write(to:url)}
+    lib.addFolders([target,nested])
+    lib.open([first,child,saved])
+    lib.pin(lib.tabs[0])
+    lib.expanded[root] = [target,nested,sibling]
+    lib.collapsed.insert(nested)
+    for url in [target,child,saved] {lib.toggleFavorite(url);lib.toggleTreePin(url)}
+    let draft = lib.notes[1]
+    draft.text += "草稿"
+    blocked(target)
+    draft.text = "原文"
+    blocked(target) {draft.text += "草稿";return true}
+    draft.text = "原文"
+    try lib.trashItem(target,confirm:{false},move:{_ in fatalError("不应移走目录")})
+    precondition(lib.notes.count == 3 && fm.fileExists(atPath:child.path))
+    try lib.trashItem(target,confirm:{true},move:move)
+    precondition(!fm.fileExists(atPath:target.path) && fm.fileExists(atPath:saved.path))
+    precondition(lib.roots == [root] && lib.expanded[root] == [sibling] && lib.collapsed.isEmpty)
+    precondition(lib.notes.map(\.url) == [saved] && lib.current?.url == saved && lib.closed.isEmpty)
+    let reopened = Library()
+    reopened.restoreFolder()
+    precondition(reopened.roots == [root] && reopened.notes.map(\.url) == [saved])
+    precondition(reopened.favorites == [saved] && reopened.treePins == [saved.path])
+    precondition(reopened.positions[child.path] == nil && reopened.pinned.isEmpty && reopened.missing.isEmpty)
+    try reopened.trashItem(sibling,confirm:{true},move:move)
+    precondition(reopened.tabs.isEmpty && reopened.favorites.isEmpty && reopened.treePins.isEmpty)
+    print("PASS  Folder trash, nested drafts and roots, similar names, tabs and restored workspace")
 }
 
 private func treeOrderTests(_ root:URL) throws {

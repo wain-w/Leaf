@@ -175,6 +175,8 @@ struct TreeActions:View {
         let pinned = lib.treePins.contains(url.path)
         Button(pinned ? "取消置顶" : "置顶",systemImage:pinned ? "pin.slash" : "pin") {lib.toggleTreePin(url)}
         FavoriteAction(lib:lib,url:url)
+        if !url.hasDirectoryPath {OpenWithAction(lib:lib,url:url)}
+        TrashAction(lib:lib,url:url)
     }
 }
 
@@ -216,6 +218,7 @@ private struct SidebarShortcuts:View {
                         .contextMenu {
                             FavoriteAction(lib:lib,url:url)
                             if !url.hasDirectoryPath {OpenWithAction(lib:lib,url:url)}
+                            TrashAction(lib:lib,url:url)
                         }
                 }
             } label:{

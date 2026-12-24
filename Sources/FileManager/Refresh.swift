@@ -9,11 +9,11 @@ struct FileStamp:Equatable {
     let device:dev_t, inode:ino_t, size:off_t
     let modified, modifiedNanos, changed, changedNanos:Int
 
-    init(_ url:URL) throws {
+    init(_ url:URL,directory:Bool = false) throws {
         var info = stat()
-        guard lstat(url.path,&info) == 0, info.st_mode & S_IFMT == S_IFREG,
+        guard lstat(url.path,&info) == 0, info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG),
               FileManager.default.isReadableFile(atPath:url.path) else {
-            throw problem("原文件已移走、删除或无法读取。")
+            throw problem(directory ? "原文件夹已移走、删除或无法读取。" : "原文件已移走、删除或无法读取。")
         }
         device = info.st_dev
         inode = info.st_ino

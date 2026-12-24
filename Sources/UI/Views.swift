@@ -65,7 +65,6 @@ struct Tree:View {
                 }.buttonStyle(.plain).help(item.name)
                     .contextMenu {
                         TreeActions(lib:lib,url:item.url)
-                        if !item.folder {OpenWithAction(lib:lib,url:item.url)}
                     }
             }
         }.task(id:key) {
@@ -80,6 +79,26 @@ struct Tree:View {
                     lib.revealTarget = nil
                 }
             }
+        }
+    }
+}
+
+struct TrashAction:View {
+    let lib:Library
+    let url:URL
+    var body:some View {
+        Divider()
+        Button("移到废纸篓…",systemImage:"trash",role:.destructive) {
+            do {
+                try lib.trashItem(url,confirm:{
+                    let warning = url.hasDirectoryPath
+                        ? "将移走整个文件夹及其所有内容，包括 Leaf 未显示的文件。"
+                        : "将移走磁盘上的原文件。"
+                    return ask("要将「\(url.lastPathComponent)」移到废纸篓吗？",
+                        "\(url.path)\n\n\(warning)相关标签会关闭，收藏和置顶会移除。可在访达的废纸篓中恢复。",
+                        ["取消","移到废纸篓"]) == 1
+                })
+            } catch {showError(error)}
         }
     }
 }
@@ -138,6 +157,7 @@ private struct TabLabel:View {
                 Button("关闭右侧标签页"){lib.closeOthers(tab,rightOnly:true)}
                     .disabled(lib.tabs.last?.id == tab.id || lib.pinned.count == lib.tabs.count)
                 Button("重新打开关闭的标签页"){lib.reopen()}.disabled(lib.closed.isEmpty)
+                if let note = tab.note {TrashAction(lib:lib,url:note.url)}
             }
             .offset(x:shift)
             .onGeometryChange(for:CGRect.self) {$0.frame(in:.named("tabStrip"))} action:{lib.tabFrames[tab.id] = $0}

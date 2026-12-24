@@ -315,11 +315,12 @@ final class Library: ObservableObject {
     private weak var lastDocument:Note?
     var tabFrames:[UUID:CGRect] = [:]
     @Published var pinned:Set<UUID> = []
-    @Published private(set) var treePins = Set(UserDefaults.standard.stringArray(forKey:"leafTreePins") ?? [])
+    @Published private(set) var treePins = Set(UserDefaults.standard.stringArray(forKey:"leafTreePins") ?? []) {
+        didSet {UserDefaults.standard.set(Array(treePins),forKey:"leafTreePins")}
+    }
     var sidebarRoots:[URL] {TreeListing.pinnedFirst(roots,pins:treePins) {$0}}
     func toggleTreePin(_ url:URL) {
         treePins.formSymmetricDifference([url.path])
-        UserDefaults.standard.set(Array(treePins),forKey:"leafTreePins")
     }
     @Published var favorites = (UserDefaults.standard.stringArray(forKey:"leafFavorites") ?? []).map {URL(fileURLWithPath:$0)} {
         didSet {UserDefaults.standard.set(favorites.map {$0.path + ($0.hasDirectoryPath && $0.path != "/" ? "/" : "")},forKey:"leafFavorites")}
@@ -541,13 +542,65 @@ final class Library: ObservableObject {
         default: return false
         }
     }
+    func trashItem(_ url:URL,confirm:()->Bool,move:(URL)throws->Void = {
+        try FileManager.default.trashItem(at:$0,resultingItemURL:nil)
+    }) throws {
+        let directory = url.hasDirectoryPath
+        let path = url.path
+        func affected(_ candidate:String) -> Bool {
+            candidate == path || (directory && candidate.hasPrefix(path + "/"))
+        }
+        func checkedItem() throws -> FileStamp {
+            guard url.isFileURL, directory || Kind(url) != nil,
+                  url.standardizedFileURL.resolvingSymlinksInPath().path == url.path else {
+                throw problem("只能将本地普通文件或文件夹移到废纸篓。")
+            }
+            if directory {
+                let values = try url.resourceValues(forKeys:[.isVolumeKey,.isPackageKey])
+                guard path != "/", !affected(FileManager.default.homeDirectoryForCurrentUser.path),
+                      values.isVolume != true, values.isPackage != true else {
+                    throw problem("无法将卷、主目录或软件包移到废纸篓。")
+                }
+            }
+            if let note = notes.first(where:{affected($0.url.path) &&
+                ($0.dirty || $0.navigation.editor?.view?.hasMarkedText() == true)}) {
+                throw problem("「\(note.name)」有未保存的编辑。请先保存或处理草稿，再移到废纸篓。")
+            }
+            return try FileStamp(url,directory:directory)
+        }
+        let original = try checkedItem()
+        guard confirm() else {return}
+        // The confirmation dialog runs a nested event loop. Check for a replacement or new draft.
+        guard try checkedItem() == original else {
+            throw problem("确认期间文件或文件夹已变化，请核对后重试。")
+        }
+        try move(url)
+        treePins = treePins.filter {!affected($0)}
+        favorites.removeAll {affected($0.path)}
+        closed.removeAll {$0.url.isFileURL && affected($0.url.path)}
+        missing.removeAll {affected($0.path)}
+        positions = positions.filter {!affected($0.key)}
+        if let revealTarget, affected(revealTarget.path) {self.revealTarget = nil}
+        let closing = tabs.filter {$0.note.map {affected($0.url.path)} ?? false}
+        if !closing.isEmpty {closeTabs(closing,trashed:true)}
+        if directory {
+            expanded = expanded.filter {!affected($0.key.path)}.mapValues {$0.filter {!affected($0.path)}}
+            collapsed = collapsed.filter {!affected($0.path)}
+            roots.removeAll {affected($0.path)}
+            if roots.isEmpty {query = ""}
+            rememberFolders()
+        } else if closing.isEmpty {
+            rememberTabs()
+        }
+        generation += 1
+    }
     func close(_ tab:WorkspaceTab) {closeTabs([tab])}
     func closeOthers(_ tab:WorkspaceTab,rightOnly:Bool) {
         guard let i = tabs.firstIndex(where:{$0.id == tab.id}) else {return}
         let others = tabs.dropFirst(rightOnly ? i+1 : 0).filter {$0.id != tab.id && !pinned.contains($0.id)}
         closeTabs(others.reversed(),keeping:tab)
     }
-    private func closeTabs(_ closing:[WorkspaceTab],keeping:WorkspaceTab? = nil) {
+    private func closeTabs(_ closing:[WorkspaceTab],keeping:WorkspaceTab? = nil,trashed:Bool = false) {
         let ids = Set(closing.map(\.id))
         guard !ids.isEmpty,ids.isSubset(of:Set(tabs.map(\.id))) else {return}
         // Confirm the whole batch before discarding any document or web session.
@@ -558,8 +611,10 @@ final class Library: ObservableObject {
         for tab in closing {
             switch tab {
             case .file(let note):
-                if note.kind.editable {positions[note.url.path] = ReadingState(note)}
-                closed.append((note.url,nil))
+                if !trashed {
+                    if note.kind.editable {positions[note.url.path] = ReadingState(note)}
+                    closed.append((note.url,nil))
+                }
             case .web(let session):
                 closed.append((session.address,session.sourceID))
                 session.close()
