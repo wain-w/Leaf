@@ -6,7 +6,18 @@ import Combine
 final class WebSession: NSObject, ObservableObject, WKNavigationDelegate {
     let id = UUID()
     let sourceID:UUID
-    let view:WKWebView
+    private let store = WKWebsiteDataStore.nonPersistent()
+    private var instance:WKWebView?
+    private var titleBinding:AnyCancellable?
+    private var restorable = true
+    private var scrollY:Double?
+    private var checking = false
+    private var sequence = 0
+    @Published private(set) var sleeping = false
+    var view:WKWebView {
+        if let instance {return instance}
+        return makeView()
+    }
     @Published var title = ""
     @Published var address:URL
     @Published var failure:String?
@@ -20,21 +31,63 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate {
     init(_ url:URL,sourceID:UUID) {
         self.sourceID = sourceID
         address = url
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        view = WKWebView(frame:.zero,configuration:config)
         super.init()
-        view.navigationDelegate = self
-        // The title may arrive after didFinish or change during in-page navigation.
-        view.publisher(for:\.title).replaceNil(with:"").removeDuplicates().assign(to:&$title)
-        view.allowsBackForwardNavigationGestures = true
-        view.allowsLinkPreview = false
         load(url)
     }
 
+    private func makeView() -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = store
+        config.userContentController.addUserScript(WKUserScript(source:
+            "let leafEdited=false; addEventListener('input',()=>leafEdited=true,true);",
+            injectionTime:.atDocumentStart,forMainFrameOnly:true,in:.defaultClient))
+        let view = WKWebView(frame:.zero,configuration:config)
+        instance = view
+        view.navigationDelegate = self
+        // The title may arrive after didFinish or change during in-page navigation.
+        titleBinding = view.publisher(for:\.title).compactMap {$0}.removeDuplicates().sink { [weak self] in self?.title = $0 }
+        view.allowsBackForwardNavigationGestures = true
+        view.allowsLinkPreview = false
+        return view
+    }
+
     func close() {
-        view.navigationDelegate = nil
-        view.stopLoading()
+        sequence += 1
+        titleBinding = nil
+        instance?.navigationDelegate = nil
+        instance?.stopLoading()
+    }
+
+    func sleepIfSafe(stillInactive:@escaping ()->Bool) {
+        guard let web = instance, !loading, !checking, restorable,
+              !web.canGoBack, !web.canGoForward, let url = web.url, Self.allows(url) else {return}
+        let version = sequence
+        checking = true
+        // Only restore simple GET pages. Never replay a form submission or
+        // discard a frame whose inputs cannot be inspected from this origin.
+        let check = """
+        !leafEdited && !document.querySelector('input,textarea,select,form,[contenteditable],iframe,frame,audio,video,canvas')
+            ? window.scrollY : null
+        """
+        web.evaluateJavaScript(check,in:nil,in:.defaultClient) { [weak self,weak web] result in
+            guard let self else {return}
+            self.checking = false
+            guard case .success(let value) = result, let y = value as? Double,
+                  self.sequence == version, let web, web === self.instance, web.url == url,
+                  !web.isLoading, self.restorable, stillInactive() else {return}
+            self.address = url
+            self.scrollY = y
+            self.close()
+            self.instance = nil
+            self.sleeping = true
+        }
+    }
+
+    func resume() {
+        sequence += 1
+        guard sleeping else {return}
+        sleeping = false
+        load(address)
     }
 
     func load(_ url:URL) {
@@ -47,12 +100,14 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate {
     func webView(_ web:WKWebView, decidePolicyFor action:WKNavigationAction,
                  decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
         guard let url = action.request.url, Self.allows(url) else {decisionHandler(.cancel); return}
+        if action.request.httpMethod != "GET" || action.navigationType == .formSubmitted {restorable = false}
         if action.targetFrame == nil {
             decisionHandler(.cancel)
             if action.navigationType == .linkActivated {load(url)}
         } else {decisionHandler(.allow)}
     }
     func webView(_ web:WKWebView, didStartProvisionalNavigation navigation:WKNavigation!) {
+        sequence += 1
         failure = nil
         loading = true
         if let url = web.url {address = url}
@@ -62,6 +117,10 @@ final class WebSession: NSObject, ObservableObject, WKNavigationDelegate {
     }
     func webView(_ web:WKWebView, didFinish navigation:WKNavigation!) {
         loading = false
+        if let y = scrollY {
+            scrollY = nil
+            web.callAsyncJavaScript("window.scrollTo(0,y)",arguments:["y":y],in:nil,in:.defaultClient,completionHandler:nil)
+        }
     }
     func webView(_ web:WKWebView, didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
         if (error as? URLError)?.code == .cancelled {return}

@@ -2,6 +2,8 @@ import SwiftUI
 import WebKit
 
 func refreshTests(_ root:URL) throws {
+    try backgroundSaveTests(root)
+    try deferredLoadTests(root)
     let file = root.appendingPathComponent("笔记.md")
     let page = root.appendingPathComponent("导航.html")
     let script = root.appendingPathComponent("data.js")
@@ -45,12 +47,30 @@ func refreshTests(_ root:URL) throws {
     let reloads = note.reloadID
     spin(0.65)
     precondition(!note.dirty && note.reloadID == reloads && note.notice == nil)
+    lib.autoSaveSeconds = 0.4
+    editor.insertText("甲",replacementRange:NSRange(location:0,length:0))
+    spin(0.25)
+    editor.insertText("乙",replacementRange:NSRange(location:1,length:0))
+    spin(0.22)
+    precondition(note.dirty && (try? Data(contentsOf:file)) == saved)
+    waitFor("停止输入后自动保存"){note.autoSaved && !note.dirty}
+    precondition((try? Data(contentsOf:file)) == Data("\u{feff}甲乙新增# 修改\r\n正文".utf8))
+    spin(0.5)
+    precondition(note.notice == nil && note.reloadID == reloads)
+    editor.insertText("取消",replacementRange:NSRange(location:0,length:0))
+    lib.autoSaveSeconds = 0
+    spin(0.5)
+    precondition(note.dirty && !note.autoSaved)
+    try note.write()
+    lib.autoSaveSeconds = 0.2
     editor.insertText("草稿",replacementRange:NSRange(location:0,length:0))
     let draft = note.text
     try Data("外部".utf8).write(to:file,options:.atomic)
     waitFor("冲突提示") {note.notice == .conflict}
     lib.refresh.keepDraft(note)
+    spin(0.3)
     precondition(note.text == draft && note.dirty && note.notice == nil)
+    lib.autoSaveSeconds = 0
     do {try note.write(); fatalError("不应覆盖磁盘")} catch {}
     lib.refresh.reload(note){false}
     spin()
@@ -92,9 +112,75 @@ func refreshTests(_ root:URL) throws {
     waitFor("激活后台标签再刷新") {note.text == "后台更新"}
     lib.open(image)
     let attachment = lib.current!
-    spin()
+    // Replace the attachment before the workspace has installed its file watcher.
     try png.write(to:image,options:.atomic)
     waitFor("快速预览更新") {attachment.reloadID > 0}
+    let stamp = try FileStamp(image)
+    precondition(attachment.diskStamp == stamp)
     precondition(!attachment.dirty && attachment.text.isEmpty)
     print("PASS  HTML route, resources, chapter, background tab and Quick Look refresh")
+}
+
+private func backgroundSaveTests(_ root:URL) throws {
+    let lib = Library()
+    lib.autoSaveSeconds = 0.15
+    let files = ["saved.html","conflict.txt","removed.md","undo.json"].map {root.appendingPathComponent($0)}
+    for file in files {
+        try Data("one".utf8).write(to:file)
+        lib.open(file)
+    }
+    let notes = lib.notes
+    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:files[0].path)
+    for note in notes {
+        note.text = "draft"
+        note.scheduleAutoSave()
+    }
+    notes[3].text = "one"
+    notes[3].scheduleAutoSave()
+    try Data("two".utf8).write(to:files[1],options:.atomic)
+    try FileManager.default.removeItem(at:files[2])
+    waitFor("后台标签自动保存及冲突保护") {
+        notes[0].autoSaved && notes[1].notice != nil && notes[2].notice != nil
+    }
+    precondition((try? Data(contentsOf:files[0])) == Data("draft".utf8))
+    let attrs = try FileManager.default.attributesOfItem(atPath:files[0].path)
+    precondition(attrs[.posixPermissions] as? Int == 0o600)
+    precondition((try? Data(contentsOf:files[1])) == Data("two".utf8))
+    precondition(!FileManager.default.fileExists(atPath:files[2].path))
+    precondition(notes[1...2].allSatisfy {$0.dirty && $0.text == "draft"})
+    precondition(notes[3].savedVersion == 0 && !notes[3].dirty)
+    print("PASS  Background autosave, same-size external edit, missing file and undo")
+}
+
+private func deferredLoadTests(_ root:URL) throws {
+    let lib = Library()
+    let url = root.appendingPathComponent("large-tab.html")
+    let small = root.appendingPathComponent("switch.txt")
+    let text = "<h1>title</h1>\n"+String(repeating:"x",count:180000)
+    try Data(text.utf8).write(to:url)
+    try Data("other".utf8).write(to:small)
+    lib.open(url)
+    let note = lib.current!
+    precondition(!note.loaded)
+    lib.open(small)
+    spin()
+    precondition(!note.loaded && lib.current?.text == "other")
+    lib.query = "title"
+    lib.visit(SearchHit(url:url,range:NSRange(location:4,length:5),line:1,snippet:"title"))
+    waitFor("后台读取并恢复搜索定位"){note.loaded && note.mode == .edit}
+    precondition(note.selection == NSRange(location:4,length:5) && note.index.headings.first?.title == "title")
+    note.text = text+"<h2>old</h2>"
+    note.text = text+"<h2>new</h2>"
+    waitFor("只发布最新索引"){!note.indexing && note.index.headings.last?.title == "new"}
+    lib.autoSaveSeconds = 0.1
+    note.scheduleAutoSave()
+    waitFor("后台写入大文件"){note.autoSaved && !note.dirty}
+    precondition((try? Data(contentsOf:url)) == note.encoded())
+    lib.current = lib.notes[1]
+    lib.activity.trim(lib,keep:1)
+    precondition(!note.loaded)
+    lib.current = note
+    waitFor("休眠后再次读取"){note.loaded && note.index.headings.last?.title == "new"}
+    lib.refresh.select(nil)
+    print("PASS  Deferred open, tab switch, search, index, autosave and wake")
 }

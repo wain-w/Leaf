@@ -21,8 +21,10 @@ func readingTests(_ root:URL) throws {
     precondition(QuickOpen.matches(index,"lfD") == [c])
     precondition(QuickOpen.matches(index,"计阅").isEmpty)
     let lib = Library()
+    lib.clearRecents()
     lib.addFolders([root,extra])
     lib.open([a,b,c,b,d])
+    precondition(lib.recentFiles == [d,b,c,a])
     precondition(lib.notes.map(\.url) == [a,b,c,d] && lib.current?.url == d)
     lib.toggleFavorite(a)
     lib.toggleFavorite(group)
@@ -63,6 +65,9 @@ func readingTests(_ root:URL) throws {
     lib.rememberTabs()
     let reopened = Library()
     reopened.restoreFolder()
+    precondition(reopened.recentFiles == lib.recentFiles && reopened.recentFiles.first == c)
+    reopened.clearRecents()
+    precondition(Library().recentFiles.isEmpty && reopened.notes.count == 4)
     precondition(reopened.favorites == [a,group,d] && reopened.collapsed == [extra] && reopened.expanded[root] == [group])
     reopened.toggleFavorite(group)
     precondition(Library().favorites == [a,d] && fm.fileExists(atPath:group.path))
@@ -120,9 +125,24 @@ func readingTests(_ root:URL) throws {
     waitFor("循环") {editor.selectedRange() == firstHit}
     reopened.findStep -= 1
     waitFor("上一个") {editor.selectedRange() == lastHit}
+    reopened.showReplace = true
+    spin()
+    precondition(runAsync({await DocumentFind.replace("",with:"a",in:source,all:true)}) == 0)
+    precondition(runAsync({await DocumentFind.replace("leaf",with:"",in:source,all:false)}) == 1)
+    precondition(source.text == content.replacingOccurrences(of:"LEAF",with:""))
+    spin(0.05)
+    editor.undoManager?.undo()
+    spin(0.05)
+    precondition(source.text == content)
+    precondition(runAsync({await DocumentFind.replace("leaf",with:"🌳$1",in:source,all:true)}) == 2)
+    precondition(source.text == content.replacingOccurrences(of:"leaf",with:"🌳$1",options:.caseInsensitive))
+    spin(0.05)
+    editor.undoManager?.undo()
+    spin(0.05)
+    precondition(source.text == content && runAsync({await DocumentFind.replace("Leaf",with:"",in:recovered,all:true)}) == 0)
     precondition(!source.dirty && !recovered.dirty)
     reopened.open(c)
-    precondition(reopened.findFocus == nil)
+    precondition(reopened.findFocus == nil && !reopened.showReplace)
     let back = try requireWeb(recovered)
     waitFor("切换后恢复阅读位置") {evaluate(back,"Math.abs(scrollY-\(bookmark))<1.5") as? Bool == true}
     reopened.rememberTabs()
@@ -160,11 +180,20 @@ func readingTests(_ root:URL) throws {
     next.restoreFolder()
     precondition(next.favorites == [a,moved] && next.current?.url == moved && next.missing.isEmpty)
     let movedNote = next.current!
-    let before = movedNote.characterCount
+    let before = movedNote.characterCount!
     movedNote.text += "👩‍💻"
     precondition(movedNote.characterCount == before+1 && movedNote.dirty)
     movedNote.text = content
     precondition(movedNote.characterCount == before && !movedNote.dirty)
+    let unicode = root.appendingPathComponent("unicode.txt")
+    try Data("éab".utf8).write(to:unicode)
+    let exact = try Note(unicode)
+    exact.text = "éac"
+    precondition(exact.dirty)
+    exact.text = "e\u{301}ab"
+    precondition(exact.dirty)
+    exact.text = "éab"
+    precondition(!exact.dirty)
     let file = root.appendingPathComponent("换行.txt")
     try Data("\u{FEFF}🌱 命中\r\n第二次 命中\r\n".utf8).write(to:file)
     let hits = try Matches.scan(roots:[root,extra],query:"命中",drafts:[:]).hits
@@ -177,4 +206,57 @@ func readingTests(_ root:URL) throws {
     let limited = try Matches.scan(roots:[root],query:"命中",drafts:[file:String(repeating:"命中",count:501)])
     precondition(limited.limited && limited.hits.count == 500)
     print("PASS  Relocation, favorites, text counts, undo, BOM + CRLF search offsets and result limit")
+    try next.createFolder("新资料",in:group)
+    let folder = group.appendingPathComponent("新资料",isDirectory:true)
+    precondition(next.revealTarget == folder && fm.fileExists(atPath:folder.path))
+    for invalid in ["","..","../越界","新资料","a/b"] {
+        precondition((try? next.createFolder(invalid,in:group)) == nil)
+    }
+    precondition(!fm.fileExists(atPath:root.appendingPathComponent("越界").path))
+    let batch = Library()
+    let files = (0..<14).map {folder.appendingPathComponent("\($0).txt")}
+    for url in files {try Data("old".utf8).write(to:url)}
+    batch.open(files)
+    precondition(batch.recentFiles == Array(files.reversed().prefix(12)))
+    for url in files.suffix(3) {batch.open(url);batch.current!.text = "new"}
+    try Data("ext".utf8).write(to:files[12])
+    let errors = runAsync {await batch.saveAll()}
+    let values = try files.suffix(3).map {try String(contentsOf:$0,encoding:.utf8)}
+    precondition(errors.count == 1 && errors[0].contains(files[12].path) && values == ["new","ext","new"])
+    precondition(batch.notes.filter(\.dirty).map(\.url) == [files[12]])
+    let movedFile = folder.appendingPathComponent("moved.txt")
+    try fm.moveItem(at:files[5],to:movedFile)
+    batch.reconnect(files[5],to:movedFile)
+    precondition(!batch.recentFiles.contains(files[5]) && batch.recentFiles.first == movedFile)
+    try fm.removeItem(at:files[6])
+    runAsync {await batch.pruneRecents()}
+    precondition(!batch.recentFiles.contains(files[6]) && Library().recentFiles == batch.recentFiles)
+    try saveSafetyTests(folder)
+    print("PASS  Replace and undo, recent files, create folder, save all with a disk conflict")
+}
+
+private func saveSafetyTests(_ root:URL) throws {
+    let lib = Library()
+    let file = root.appendingPathComponent("locked.txt")
+    try Data("before".utf8).write(to:file)
+    lib.open(file)
+    let note = lib.current!
+    note.text = "pending"
+    let fm = FileManager.default
+    try fm.setAttributes([.posixPermissions:0o444],ofItemAtPath:file.path)
+    precondition((try? note.write()) == nil)
+    precondition(runAsync({await lib.saveAll()}).count == 1)
+    lib.autoSaveSeconds = 0.1
+    note.scheduleAutoSave()
+    waitFor("只读文件自动保存保护"){note.notice != nil}
+    precondition(note.dirty && note.savedVersion == 0 && (try? Data(contentsOf:file)) == Data("before".utf8))
+    try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+    let interrupted = runAsync {
+        Task { @MainActor in note.text = "newer" }
+        return await lib.saveAll()
+    }
+    precondition(interrupted.count == 1 && note.dirty && (try? Data(contentsOf:file)) == Data("before".utf8))
+    precondition(runAsync({await lib.saveAll()}).isEmpty && !note.autoSaved && !note.dirty)
+    precondition((try? Data(contentsOf:file)) == Data("newer".utf8))
+    print("PASS  Read-only manual, batch and autosave, stale batch, recent path migration and pruning")
 }

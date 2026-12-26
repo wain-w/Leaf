@@ -1,7 +1,7 @@
 import AppKit
 
 enum FileNotice:Equatable {
-    case conflict, unavailable(String)
+    case conflict, formChanged, unavailable(String)
 }
 
 // Include identity as well as timestamps: many editors replace the inode on save.
@@ -57,7 +57,7 @@ final class FileRefresh {
         pending?.cancel()
         source?.cancel()
         source = nil
-        stamp = nil
+        stamp = next?.diskStamp
         manualRevision = nil
         note = next
         if next != nil {check()}
@@ -65,7 +65,8 @@ final class FileRefresh {
 
     func reload(_ target:Note,confirm:()->Bool) {
         guard target.navigation.editor?.view?.hasMarkedText() != true else {NSSound.beep();return}
-        guard !target.dirty || confirm() else {return}
+        let revision = target.revision
+        guard !(target.dirty || target.hasFormInput) || confirm(),target.revision == revision else {return}
         select(target)
         target.ignoredChange = nil
         manualRevision = target.revision
@@ -102,14 +103,16 @@ final class FileRefresh {
     private func read(_ note:Note,_ requestGeneration:Int) {
         let url = note.url, kind = note.kind, baseline = note.original
         let previous = stamp, manual = manualRevision
+        let limit = max(Note.previewLimit,note.fullSize), wasPaged = note.paged
         let savedVersion = note.savedVersion
-        let discardingDraft = manual != nil && note.dirty
+        let discardingDraft = !note.loaded || (manual != nil && note.dirty)
         observe(url)
         queue.async { [weak self,weak note] in
             do {
                 let file = try FileStamp(url)
                 var replacement:DiskText?
-                if kind.editable && (manual != nil || file != previous) {
+                let paged = kind.editable && file.size > limit
+                if kind.editable && !paged && (manual != nil || file != previous) {
                     let bytes = try Data(contentsOf:url)
                     if try FileStamp(url) != file {
                         DispatchQueue.main.async { [weak self] in
@@ -117,7 +120,7 @@ final class FileRefresh {
                         }
                         return
                     }
-                    if bytes != baseline || discardingDraft {
+                    if bytes != baseline || discardingDraft || wasPaged {
                         replacement = try DiskText(bytes,url,kind)
                     }
                 }
@@ -128,20 +131,38 @@ final class FileRefresh {
                         self.check()
                         return
                     }
-                    if replacement != nil && note.navigation.editor?.view?.hasMarkedText() == true {
+                    if (paged || replacement != nil) && note.navigation.editor?.view?.hasMarkedText() == true {
                         self.check(delay:0.35)
                         return
                     }
                     self.manualRevision = nil
                     guard manual != nil || file != previous else {return}
                     self.stamp = file
-                    if let replacement {
+                    if note.hasFormInput && manual != note.revision && (paged || replacement != nil || manual != nil) {
+                        if note.ignoredChange != file {note.notice = .formChanged}
+                        return
+                    }
+                    if paged {
+                        // A full-load request may have completed while this check ran.
+                        if note.fullSize >= file.size && !note.paged {self.stamp = nil;self.check();return}
+                        if note.dirty && manual != note.revision {
+                            if note.ignoredChange != file {note.notice = .conflict}
+                            return
+                        }
+                        note.showPages(file)
+                    } else if let replacement {
                         if note.dirty && manual != note.revision {
                             if replacement.data != baseline && note.ignoredChange != file {note.notice = .conflict}
                             return
                         }
                         note.replaceFromDisk(replacement)
-                    } else if manual != nil || (!kind.editable && (previous != nil || note.notice != nil)) {
+                        if let (hit,term) = note.pendingHit {
+                            note.pendingHit = nil
+                            note.library?.reveal(hit,query:term)
+                        }
+                    } else if !kind.editable {
+                        note.reloadAttachment(file)
+                    } else if manual != nil {
                         // Reload dependent resources even when the document bytes are identical.
                         note.reloadID += 1
                     }
@@ -159,6 +180,12 @@ final class FileRefresh {
         }
     }
 
+    func formCleared(_ target:Note) {
+        guard note === target, target.notice == .formChanged else {return}
+        stamp = nil
+        check()
+    }
+
     func keepDraft(_ target:Note) {
         target.ignoredChange = stamp
         target.notice = nil
@@ -172,7 +199,10 @@ extension Library {
         case .web(let web): web.load(web.address)
         case .file(let note):
             refresh.reload(note) {
-                ask("重新加载「\(note.name)」？","重新加载将丢弃 Leaf 中未保存的修改。可以先用「存储副本」保留草稿。",["取消","丢弃修改并重新加载"]) == 1
+                let detail = note.hasFormInput
+                    ? "重新加载会清空网页表单输入和未保存的源码修改。存储副本仅包含源码。"
+                    : "重新加载将丢弃 Leaf 中未保存的修改。可以先用「存储副本」保留草稿。"
+                return ask("重新加载「\(note.name)」？",detail,["取消","丢弃修改并重新加载"]) == 1
             }
         }
     }

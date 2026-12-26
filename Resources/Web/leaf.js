@@ -5,14 +5,98 @@ const LeafPage = (() => {
         if (leafIsHTML && raw.startsWith('#')) return false;
         return !!raw && !/^(?!file:)[a-z][a-z0-9+.-]*:/i.test(raw);
     }
-    document.addEventListener('click', event => {
-        const a = event.target.closest?.('a[href]');
-        if (!a || !event.isTrusted || event.button !== 0 || event.defaultPrevented) return;
+    // Wait for page handlers. The composed path includes anchors in open shadow roots.
+    window.addEventListener('click', event => {
+        if (!event.isTrusted || event.button !== 0 || event.defaultPrevented) return;
+        // Named elements can shadow "matches" on window or a form in the event path.
+        const a = event.composedPath().find(node =>
+            node instanceof Element && Element.prototype.matches.call(node, 'a[href],area[href]'));
+        if (!a) return;
         const raw = a.getAttribute('href').trim();
-        if (!handlesLink(raw)) return;
+        if (!handlesLink(raw)) {
+            if (!leafIsHTML || !/^[a-z][a-z0-9+.-]*:/i.test(raw) ||
+                /^(https?|javascript|data|blob|about):/i.test(raw)) return;
+        }
+        if (leafIsHTML && raw.startsWith('?') && !a.target) return;
         event.preventDefault();
-        window.webkit.messageHandlers.documentLink.postMessage(raw);
-    },true);
+        const link = location.href === 'about:srcdoc' ? new URL(raw, document.baseURI).href : raw;
+        window.webkit.messageHandlers.documentLink.postMessage(link);
+    });
+    if (leafIsHTML) {
+        const bridge = window.webkit.messageHandlers.previewIssue;
+        // location.assign() and location.href both arrive at WebKit as "other".
+        // Only a real primary click in this frame can authorize one navigation.
+        let expireClick;
+        window.addEventListener('click', event => {
+            if (!event.isTrusted || event.button !== 0) return;
+            bridge.postMessage('click');
+            // WebKit schedules location changes after the click handler returns.
+            clearTimeout(expireClick);
+            expireClick = setTimeout(() => bridge.postMessage('clickEnd'),40);
+        }, true);
+
+        // Keep values in the isolated frame. Native code receives just a frame
+        // identifier and the transition between clean and dirty.
+        const frame = Math.random().toString(36).slice(2);
+        const changed = new Set(), initial = new WeakMap();
+        let protectedForm = false;
+        function publish() {
+            const active = changed.size > 0;
+            if (protectedForm === active) return;
+            protectedForm = active;
+            bridge.postMessage({frame, active});
+        }
+        function update(el) {
+            if (!el?.isConnected) changed.delete(el);
+            else if (el.isContentEditable) {
+                if (initial.get(el) !== el.innerHTML) changed.add(el);
+                else changed.delete(el);
+            } else if (el.matches('input,textarea,select')) {
+                let dirty;
+                if (el.tagName === 'SELECT') {
+                    const options = [...el.options];
+                    const implicit = !el.multiple && el.size <= 1 && !options.some(o => o.defaultSelected);
+                    dirty = implicit ? el.selectedIndex !== options.findIndex(o => !o.disabled)
+                                     : options.some(o => o.selected !== o.defaultSelected);
+                } else if (['checkbox','radio'].includes(el.type)) dirty = el.checked !== el.defaultChecked;
+                else dirty = el.value !== el.defaultValue;
+                if (dirty) changed.add(el);
+                else changed.delete(el);
+            }
+        }
+        window.addEventListener('beforeinput', event => {
+            const el = event.composedPath()[0];
+            if (event.isTrusted && el?.isContentEditable && !initial.has(el)) initial.set(el,el.innerHTML);
+        },true);
+        function track(event) {
+            if (!event.isTrusted) return;
+            update(event.composedPath()[0]);
+            for (const el of changed) if (!el.isConnected || el.type === 'radio') update(el);
+            publish();
+        }
+        window.addEventListener('input',track,true);
+        window.addEventListener('change',track,true);
+        window.addEventListener('reset',event => setTimeout(() => {
+            if (!event.defaultPrevented) {
+                for (const el of changed) if (el.form === event.target) changed.delete(el);
+                publish();
+            }
+        },0),true);
+        window.addEventListener('pagehide',() => { changed.clear(); publish(); });
+        const reported = new Set();
+        function report(kind) {
+            if (reported.has(kind)) return;
+            reported.add(kind);
+            window.webkit.messageHandlers.previewIssue.postMessage(kind);
+        }
+        window.addEventListener('error', e => report(e.target === window ? 'script' : 'resource'),true);
+        window.addEventListener('unhandledrejection', () => report('script'));
+        document.addEventListener('securitypolicyviolation', e => {
+            // A file iframe may be mapped to the local scheme immediately afterwards.
+            if (!['frame-src','child-src'].includes(e.effectiveDirective)) report('policy');
+        });
+    }
+    if (window !== window.top) return;
 
     // Keep width overrides out of the document so switching back restores its exact CSS.
     let sheet, markdown;

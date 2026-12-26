@@ -87,8 +87,8 @@ struct QuickOpen:View {
             Text("↑ ↓ 选择    ↩ 打开    Esc 取消").font(.caption).foregroundStyle(.secondary).frame(height:30)
         }.frame(width:560,height:410)
         .task {
-            guard let urls = try? await readInBackground({ [roots = lib.roots,preferred = lib.notes.map(\.url) + lib.favorites] in
-                Self.collect(roots:roots,preferred:preferred)
+            guard let urls = try? await readInBackground({ [roots = lib.roots,preferred = lib.notes.map(\.url) + lib.favorites,recent = lib.recentFiles] in
+                Self.collect(roots:roots,preferred:preferred + recent.filter {FileManager.default.isReadableFile(atPath:$0.path)})
             }) else {return}
             files = urls
             loading = false

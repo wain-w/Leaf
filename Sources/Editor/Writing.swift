@@ -2,7 +2,7 @@ import AppKit
 
 // Keep the Markdown string unchanged. Only presentation attributes and list glyphs vary.
 final class Writing:NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate {
-    private static let prefix = try! NSRegularExpression(pattern:#"^(\s*)(?:(#{1,6}[ \t]+)|(>[ \t]?)|([-+*]\s+)(\[[xX ]\]\s+)?|(\d+[.)]\s+))"#)
+    static let prefix = try! NSRegularExpression(pattern:#"^(\s*)(?:(#{1,6}[ \t]+)|(>[ \t]?)|([-+*]\s+)(\[[xX ]\]\s+)?|(\d+[.)]\s+))"#)
     private static let spans = try! NSRegularExpression(pattern:#"(?<!\\)(?:(\x60+)([^\x60]+?)\1|(\*\*|__|~~|\*|_)(?=\S)(.+?)(?<!\s)\3|!?\[([^\]]+)\]\([^)]+\))"#)
     private static let glyphKey = NSAttributedString.Key("LeafListGlyph")
     private var lastLine = -1

@@ -31,6 +31,9 @@ struct Matches {
                     if nameMatches {result.hits.append(SearchHit(url:file.url,range:NSRange(location:NSNotFound,length:0),line:0,snippet:"文件名匹配"))}
                 }
                 guard Kind(file.url)?.editable == true else {matchName(); return}
+                if drafts[file.url] == nil, let stamp = try? FileStamp(file.url), stamp.size > Note.previewLimit {
+                    matchName(); result.skipped += 1; return
+                }
                 guard let source = drafts[file.url] ?? (try? Note.decode(Data(contentsOf:file.url),file.url).text) else {
                     matchName(); result.skipped += 1; return
                 }
@@ -86,7 +89,7 @@ struct FolderSearch:View {
                 do {
                     try await Task.sleep(for:.milliseconds(190))
                     let roots = lib.roots
-                    let drafts = Dictionary(uniqueKeysWithValues:lib.notes.map{($0.url,$0.text)})
+                    let drafts = Dictionary(uniqueKeysWithValues:lib.notes.filter(\.dirty).map{($0.url,$0.text)})
                     matches = try await readInBackground {try Matches.scan(roots:roots,query:key,drafts:drafts)}
                     searching = false
                 } catch {if !Task.isCancelled {searching = false}}
@@ -125,8 +128,13 @@ struct FolderSearch:View {
 extension Library {
     func visit(_ hit:SearchHit) {
         open(hit.url)
-        guard let n = current,n.url == hit.url, n.kind.editable, hit.line > 0 else {return}
-        let query = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let n = current,n.url == hit.url,hit.line > 0 else {return}
+        let term = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        if !n.loaded {n.pendingHit = (hit,term);return}
+        reveal(hit,query:term)
+    }
+    func reveal(_ hit:SearchHit,query:String) {
+        guard let n = current,n.url == hit.url,n.canEdit else {return}
         let text = n.text as NSString
         var range = hit.range
         if NSMaxRange(range) > text.length || text.substring(with:range).caseInsensitiveCompare(query) != .orderedSame {
@@ -144,8 +152,9 @@ extension Library {
 
 extension Editor.Handler {
     func revealSearch() {
-        guard initialized,let view,let range = note.navigation.searchSelection,
-              NSMaxRange(range) <= (view.string as NSString).length else {return}
+        guard initialized,let view,let source = note.navigation.searchSelection,
+              NSMaxRange(source) <= note.text.utf16.count else {return}
+        let range = view.displayRange(source)
         note.navigation.searchSelection = nil
         view.window?.makeFirstResponder(view)
         view.setSelectedRange(range)

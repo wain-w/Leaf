@@ -82,6 +82,7 @@ func workspaceTests(_ root:URL) throws {
     <main><h1>适宽讲义</h1><p>说明</p></main>
     """
     window.setContentSize(NSSize(width:1510,height:750))
+    article.fitWidth = true
     article.text = sample
     func widthCheck(_ js:String) {
         waitFor(js) { evaluate(page,js) as? Bool == true }
@@ -213,6 +214,8 @@ private func previewWidthTests(_ root:URL) throws {
         <article>卡片一</article><article>卡片二</article></main></div></div>
         """)
     let page = try requireWeb(html)
+    precondition(!html.fitWidth)
+    html.fitWidth = true
     let fit = "document.querySelector('h1')?.offsetWidth>=innerWidth-58 && " + noOverflow
     check(page,fit)
     measure(page,"HTML fit")

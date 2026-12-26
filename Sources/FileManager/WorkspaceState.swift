@@ -6,6 +6,7 @@ struct ReadingState:Codable {
     let zoom,readY,editY:Double
     let fit:Bool
     let cursor:Int
+    let position:Int?
     let updated:Date
 
     init(_ note:Note) {
@@ -15,16 +16,24 @@ struct ReadingState:Codable {
         fit = note.fitWidth
         readY = note.readOffset
         editY = Double(editor?.enclosingScrollView?.contentView.bounds.minY ?? note.editOffset.y)
-        cursor = editor?.selectedRange().location ?? note.selection.location
+        cursor = editor?.sourceSelection.location ?? note.selection.location
+        position = note.kind.table ? note.reader.tableRow : note.reader.position
         updated = Date()
     }
     func restore(_ note:Note) {
-        guard note.kind.editable else {return}
+        guard note.kind.searchable else {return}
+        note.reader.position = max(0,position ?? 0)
+        if note.kind.table {note.reader.tableRow = note.reader.position;note.reader.position = 0}
+        if note.kind == .pdf {
+            note.fitWidth = fit
+            note.zoom = min(8,max(0.1,zoom))
+            return
+        }
         note.zoom = min(2.5,max(0.6,zoom))
         note.fitWidth = fit
         note.readOffset = max(0,readY)
         note.editOffset.y = CGFloat(max(0,editY))
-        note.selection = NSRange(location:min(max(0,cursor),(note.text as NSString).length),length:0)
+        note.selection = NSRange(location:min(max(0,cursor),note.loaded ? note.text.utf16.count : Int.max),length:0)
         note.mode = Mode(rawValue:mode) ?? .read
         note.navigation.resumePreview = nil
         note.navigation.resumeEditor = nil
@@ -84,6 +93,7 @@ extension Library {
             missing.removeAll {$0 == old}
             rememberTabs()
         }
+        if file != old {forgetRecent(old)}
         if let i = favorites.firstIndex(of:old),file != old {
             if favorites.contains(file) {favorites.remove(at:i)} else {favorites[i] = file}
         }

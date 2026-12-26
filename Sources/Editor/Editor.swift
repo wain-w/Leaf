@@ -17,26 +17,35 @@ struct Editor:NSViewRepresentable {
         var receiving = false
         var initialized = false
         init(_ note:Note) { self.note = note }
+        func undoManager(for view:NSTextView) -> UndoManager? {note.history}
         func reloadText() {
             guard let view else {return}
             let top = view.visibleRect.minY
             initialized = false
             view.breakUndoCoalescing()
-            view.string = note.text
+            if let html = view as? HTMLSourceView {html.loadSource(note.text)}
+            else {view.string = note.text}
             view.undoManager?.removeAllActions()
-            view.setSelectedRange(note.selection)
-            writing.changed(note.index,note.index,storage:nil)
-            updateStyle()
-            if let box = view.textContainer { view.layoutManager?.ensureLayout(for:box) }
+            view.setSelectedRange(view.displayRange(note.selection))
+            if live {
+                writing.changed(note.index,note.index,storage:nil)
+                updateStyle()
+            }
+            if (view as? HTMLSourceView)?.segmented != true, let box = view.textContainer { view.layoutManager?.ensureLayout(for:box) }
             move(to:top)
             initialized = true
         }
         func textDidChange(_ notification:Notification) {
             guard let view else {return}
-            let previous = note.index
-            note.text = view.string
-            writing.changed(previous, note.index, storage:view.textStorage)
-            schedule()
+            let previous = live ? note.index : nil
+            if let html = view as? HTMLSourceView, html.segmented, let storage = html.textStorage {
+                note.text = html.sourceText(NSRange(location:0,length:storage.length))
+            } else {note.text = view.string}
+            note.scheduleAutoSave()
+            if let previous {
+                writing.changed(previous, note.index, storage:view.textStorage)
+                schedule()
+            }
         }
         func textViewDidChangeSelection(_ notification:Notification) {
             if !styling && live {schedule()}
@@ -62,7 +71,7 @@ struct Editor:NSViewRepresentable {
             guard index.starts.indices.contains(line), index.starts[line] < (view.string as NSString).length else {
                 return view.bounds.height
             }
-            let rect = lm.boundingRect(forGlyphRange:lm.glyphRange(forCharacterRange:NSRange(location:index.starts[line],length:1),actualCharacterRange:nil),in:box)
+            let rect = lm.boundingRect(forGlyphRange:lm.glyphRange(forCharacterRange:view.displayRange(NSRange(location:index.starts[line],length:1)),actualCharacterRange:nil),in:box)
             return rect.minY + view.textContainerOrigin.y
         }
         var maximum:CGFloat {
@@ -78,13 +87,13 @@ struct Editor:NSViewRepresentable {
         }
         func jump(_ heading:Heading) {
             guard let view,note.index.starts.indices.contains(heading.line) else {return}
-            view.setSelectedRange(NSRange(location:note.index.starts[heading.line],length:0))
+            view.setSelectedRange(view.displayRange(NSRange(location:note.index.starts[heading.line],length:0)))
             updateStyle()
             move(to:y(heading.line)-20)
         }
         func follow(line:Double,progress:Double) {
             guard !live, maximum > 0 else {return}
-            if line < 0 || progress <= 0 || progress >= 0.9999 {
+            if (view as? HTMLSourceView)?.segmented == true || line < 0 || progress <= 0 || progress >= 0.9999 {
                 move(to:progress*maximum)
             } else {
                 let i = Int(line)
@@ -93,16 +102,20 @@ struct Editor:NSViewRepresentable {
             }
         }
         @objc func scrolled() {
-            guard initialized, !receiving, !styling, let view, !view.hasMarkedText(), let lm = view.layoutManager,
+            guard note.hasOutline, initialized, !receiving, !styling, let view, !view.hasMarkedText(), let lm = view.layoutManager,
                   let container = view.textContainer, maximum > 0 else {return}
             let top = max(0,view.visibleRect.minY)
             let progress = min(1,top/maximum)
             let yy = top+20
             let position = lm.characterIndex(for:NSPoint(x:1,y:max(0,yy-view.textContainerOrigin.y)),in:container,fractionOfDistanceBetweenInsertionPoints:nil)
-            let i = note.index.line(at:position)
-            let start = y(i)
-            let fraction = min(1,max(0,(yy-start)/max(1,y(i+1)-start)))
-            let line = Double(i) + fraction
+            let html = view as? HTMLSourceView
+            let i = note.index.line(at:html?.sourceOffset(position) ?? position)
+            // Don't force layout at both ends of a multi-megabyte line just to interpolate.
+            var line = -1.0
+            if html?.segmented != true && note.navigation.linked {
+                let start = y(i)
+                line = Double(i) + min(1,max(0,(yy-start)/max(1,y(i+1)-start)))
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.note.navigation.editor === self else {return}
                 note.navigation.highlight(i,in:note)
@@ -112,7 +125,16 @@ struct Editor:NSViewRepresentable {
     }
     func makeCoordinator()->Handler { Handler(note) }
     func makeNSView(context:Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = note.kind == .html ? HTMLSourceView.scrollableTextView() : NSTextView.scrollableTextView()
+        let cached = note.detachedEditor
+        note.detachedEditor = nil
+        let reuse = cached?.revision == note.revision
+        if reuse,let cached {
+            scroll.documentView = cached.view
+            if cached.live && !live {
+                cached.view.textStorage?.setAttributes([:],range:NSRange(location:0,length:cached.view.textStorage?.length ?? 0))
+            }
+        } else {note.history.removeAllActions()}
         let editor = scroll.documentView as! NSTextView
         let handler = context.coordinator
         handler.view = editor
@@ -132,9 +154,15 @@ struct Editor:NSViewRepresentable {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 5
         editor.defaultParagraphStyle = style
-        editor.string = note.text
+        if let html = editor as? HTMLSourceView {
+            html.font = .monospacedSystemFont(ofSize:15*zoom,weight:.regular)
+            html.textColor = colors.color(colors.text)
+            if reuse {html.textStorage?.delegate = html}
+            else {html.loadSource(note.text)}
+        }
+        else if !reuse {editor.string = note.text}
         let length = (editor.string as NSString).length
-        let selection = note.selection
+        let selection = editor.displayRange(note.selection)
         editor.setSelectedRange(NSMaxRange(selection) <= length ? selection : NSRange(location:length,length:0))
         editor.delegate = handler
         if live {
@@ -179,8 +207,14 @@ struct Editor:NSViewRepresentable {
         let editor = scroll.documentView as! NSTextView
         NotificationCenter.default.removeObserver(coordinator)
         coordinator.initialized = false
-        coordinator.note.selection = editor.selectedRange()
+        coordinator.note.selection = editor.sourceSelection
         coordinator.note.editOffset = scroll.contentView.bounds.origin
+        editor.breakUndoCoalescing()
+        let note = coordinator.note
+        if note.canEdit, note.navigation.editor === coordinator, note.history.canUndo || note.history.canRedo {
+            note.detachedEditor = (editor,note.revision,coordinator.live)
+        }
+        if note.navigation.editor === coordinator {note.navigation.editor = nil}
         editor.delegate = nil
         editor.layoutManager?.delegate = nil
         editor.textStorage?.delegate = nil

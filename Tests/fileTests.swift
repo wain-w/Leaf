@@ -321,6 +321,9 @@ private func externalOpenTests(_ folder:URL) throws {
     let attachment = try lib.externalFile(pdf) {_ in fatalError("只读文件不应提示保存")}
     precondition(attachment == pdf)
     note.text = "新内容"
+    try Library.openDirectory(html) {file,root in file == html.path && root == folder.path}
+    try Library.openDirectory(folder) {file,root in file == nil && root == folder.path}
+    do {try Library.openDirectory(pdf) {_,_ in false}; fatalError("未提示访达打开失败")} catch {}
     let cancel = try lib.externalFile(html) {_ in 1}
     let disk = try lib.externalFile(html) {_ in 2}
     let original = try Data(contentsOf:html)
@@ -334,6 +337,7 @@ private func externalOpenTests(_ folder:URL) throws {
     let unchanged = try Data(contentsOf:html)
     precondition(unchanged == Data("外部修改".utf8) && note.dirty)
     try fm.removeItem(at:html)
+    do {try Library.openDirectory(html) {_,_ in fatalError("不应请求访达打开缺失文件")}; fatalError("未提示文件缺失")} catch {}
     for url in [html,folder] {
         do { _ = try lib.externalFile(url) {_ in 2}; fatalError("未阻止无效文件") } catch {}
     }

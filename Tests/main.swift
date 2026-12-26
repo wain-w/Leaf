@@ -13,6 +13,13 @@ func waitFor(_ label:String, until ready:()->Bool) {
     }
 }
 
+func runAsync<T>(_ action:@escaping @MainActor () async -> T) -> T {
+    var result:T?
+    Task { @MainActor in result = .some(await action()) }
+    waitFor("异步操作完成"){result != nil}
+    return result!
+}
+
 func requireWeb(_ note:Note) throws -> WKWebView {
     waitFor("WebKit 载入文档") { note.navigation.preview?.ready == true }
     guard let web = note.navigation.preview?.web else {throw problem("未找到预览视图")}
@@ -31,19 +38,32 @@ let app = NSApplication.shared
 let suites: [(String,(URL) throws -> Void)] = [
     ("Files & Quick Look",fileTests),
     ("Local resources",renderTests),
+    ("HTML navigation",htmlNavigationTests),
     ("External document refresh",refreshTests),
     ("Editor & navigation",editorTests),
     ("Search, links & diagrams",workspaceTests),
+    ("Native readers",nativeReaderTests),
+    ("Tab lifecycle",lifecycleTests),
+    ("Draft recovery",recoveryTests),
     ("Reading workspace",readingTests)
 ]
 let fm = FileManager.default
 let scratch = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
 func resetTestDefaults() {
-    for key in ["leafFolders","lastFile","lastFolder","lastFolderPath","lastTabs","selectedTab","leafTheme","leafReading","leafPinned","leafTreePins","leafFavorites","leafCollapsed","leafExpanded","leafMissing"] { UserDefaults.standard.removeObject(forKey:key) }
+    for key in ["leafFolders","lastFile","lastFolder","lastFolderPath","lastTabs","selectedTab","leafTheme","leafReading","leafPinned","leafTreePins","leafFavorites","leafCollapsed","leafExpanded","leafMissing","leafRecentFiles"] { UserDefaults.standard.removeObject(forKey:key) }
 }
 resetTestDefaults()
 defer {
     try? fm.removeItem(at:scratch)
+    resetTestDefaults()
+    let runner = ProcessInfo.processInfo.processName
+    if runner.hasPrefix("LeafTests-") {
+        UserDefaults.standard.removePersistentDomain(forName:runner)
+    }
+}
+if ProcessInfo.processInfo.environment["LEAF_BASELINE"] == "1" {
+    try fm.createDirectory(at:scratch,withIntermediateDirectories:true)
+    try previewBaseline(scratch.resolvingSymlinksInPath())
     resetTestDefaults()
 }
 for (label, suite) in suites {

@@ -174,9 +174,48 @@ struct TreeActions:View {
     var body:some View {
         let pinned = lib.treePins.contains(url.path)
         Button(pinned ? "取消置顶" : "置顶",systemImage:pinned ? "pin.slash" : "pin") {lib.toggleTreePin(url)}
+        SidebarFileActions(lib:lib,url:url)
+    }
+}
+
+private struct SidebarFileActions:View {
+    @ObservedObject var lib:Library
+    let url:URL
+    private func newFolder() {
+        let alert = NSAlert()
+        alert.messageText = "新建文件夹"
+        alert.informativeText = url.path
+        let field = NSTextField(frame:NSRect(x:0,y:0,width:300,height:24))
+        field.placeholderString = "文件夹名称"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle:"新建")
+        alert.addButton(withTitle:"取消")
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        do {try lib.createFolder(field.stringValue,in:url)} catch {showError(error)}
+    }
+    var body:some View {
         FavoriteAction(lib:lib,url:url)
+        if url.hasDirectoryPath {
+            Button("在此新建文件…",systemImage:"doc.badge.plus"){lib.create(in:url)}
+            Button("新建文件夹…",systemImage:"folder.badge.plus",action:newFolder)
+        }
+        CopyPathAction(url:url)
+        Button("打开本地目录",systemImage:"folder") {
+            do {try Library.openDirectory(url)} catch {showError(error)}
+        }
         if !url.hasDirectoryPath {OpenWithAction(lib:lib,url:url)}
         TrashAction(lib:lib,url:url)
+    }
+}
+
+struct CopyPathAction:View {
+    let url:URL
+    var body:some View {
+        Button(url.hasDirectoryPath ? "复制文件夹路径":"复制文件路径",systemImage:"doc.on.doc") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(url.path,forType:.string)
+        }
     }
 }
 
@@ -215,11 +254,7 @@ private struct SidebarShortcuts:View {
                             .lineLimit(1).truncationMode(.middle).frame(maxWidth:.infinity,minHeight:27,alignment:.leading)
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).help(url.path)
-                        .contextMenu {
-                            FavoriteAction(lib:lib,url:url)
-                            if !url.hasDirectoryPath {OpenWithAction(lib:lib,url:url)}
-                            TrashAction(lib:lib,url:url)
-                        }
+                        .contextMenu {SidebarFileActions(lib:lib,url:url)}
                 }
             } label:{
                 Label("收藏夹",systemImage:"star.fill").fontWeight(.semibold).frame(height:30)

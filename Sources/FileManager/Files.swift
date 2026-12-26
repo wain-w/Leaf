@@ -24,6 +24,8 @@ enum Kind {
         guard let kind = Self.types[url.pathExtension.lowercased()] else {return nil}
         self = kind
     }
+    var table:Bool {self == .csv || self == .tsv}
+    var searchable:Bool {editable || self == .pdf}
     var editable:Bool {
         switch self {
         case .md,.html,.txt,.csv,.tsv,.code: return true
@@ -59,21 +61,85 @@ final class Note: ObservableObject, Identifiable {
     let kind: Kind
     var formatName:String {kind == .md ? "Markdown" : url.pathExtension.uppercased()}
     var name:String { url.lastPathComponent }
-    @Published var text:String {
-        didSet {
-            index = preparedIndex ?? DocumentIndex(text,kind)
+    // A dormant tab keeps its identity, cursor and mode, but no decoded document.
+    private var buffer:String?
+    static let previewLimit:Int64 = 8 * 1024 * 1024
+    @Published private(set) var paged = false
+    private(set) var fullSize:Int64 = 0
+    var nativeImage:Bool {kind == .image && !["gif","tif","tiff","webp"].contains(url.pathExtension.lowercased())}
+    var hasFormInput:Bool {library?.liveForms.contains(id) == true}
+    var canEdit:Bool {kind.editable && loaded && !paged}
+    var hasOutline:Bool {canEdit && (kind == .md || kind == .html)}
+    let reader = ReaderState()
+    var loaded:Bool {buffer != nil}
+    var text:String {
+        get {
+            if !loaded {activate()}
+            return buffer ?? ""
+        }
+        set {
+            if !loaded {activate()}
+            guard canEdit else {return}
+            objectWillChange.send()
+            buffer = newValue
+            autoSaved = false
+            cachedIndex = nil
             revision += 1
+            if kind == .html && newValue.utf8.count > Self.backgroundLimit {
+                scheduleIndex()
+            } else {
+                indexTask?.cancel()
+                indexTask = nil
+            }
             countCache = nil
-            dirty = !text.utf8.elementsEqual(saved.utf8)
+            // Preserve byte-level equality (including Unicode normalization).
+            var candidate = newValue
+            dirty = newValue.utf8.count != saved.utf8.count || (!newValue.isEmpty && candidate.withUTF8 { bytes in
+                saved.withUTF8 {original in memcmp(bytes.baseAddress!,original.baseAddress!,bytes.count) != 0}
+            })
+            library?.drafts?.changed(self)
         }
     }
-    private(set) var index:DocumentIndex
+    private var cachedIndex:DocumentIndex?
+    static let backgroundLimit = 128 * 1024
+    private var indexTask:Task<Void,Never>?
+    var indexing:Bool {indexTask != nil}
+    private func scheduleIndex() {
+        indexTask?.cancel()
+        let version = revision
+        indexTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for:.milliseconds(180))
+                guard let text = self?.buffer else {return}
+                let index = try await readInBackground {DocumentIndex(text,.html)}
+                guard let self,self.revision == version else {return}
+                self.objectWillChange.send()
+                self.cachedIndex = index
+                self.indexTask = nil
+            } catch { /* Superseded by a newer edit or reload. */ }
+        }
+    }
+    var index:DocumentIndex {
+        if let cachedIndex {return cachedIndex}
+        if indexing {return DocumentIndex("",kind)}
+        let result = DocumentIndex(buffer ?? "",kind)
+        cachedIndex = result
+        return result
+    }
     let navigation = Navigation()
+    // TextKit undo actions target the original text view, not just its string.
+    lazy var history:UndoManager = {
+        let manager = UndoManager()
+        manager.levelsOfUndo = 100
+        return manager
+    }()
+    var detachedEditor:(view:NSTextView,revision:Int,live:Bool)?
     weak var library:Library?
     var live:Bool { mode == .edit && kind == .md }
     @Published var mode:Mode = .read {
         didSet {
-            guard oldValue != mode else {return}
+            if paged && mode != .read {mode = .read;return}
+            guard hasOutline, oldValue != mode else {return}
             let i = navigation.active
             let heading = index.headings.indices.contains(i) ? index.headings[i] : nil
             navigation.resumeEditor = (oldValue == .read || (kind == .md && (oldValue == .edit || mode == .edit))) && mode != .read && i > 0 ? heading : nil
@@ -82,45 +148,157 @@ final class Note: ObservableObject, Identifiable {
     }
     @Published var fitWidth = true
     @Published var zoom = 1.0
-    func adjustZoom(_ step:Int) {zoom = min(2.5,max(0.6,zoom + Double(step)/10))}
-    @Published private var saved:String
+    func adjustZoom(_ step:Int) {
+        if kind == .pdf || kind == .image {
+            fitWidth = false
+            zoom = step == 0 ? 1 : min(8,max(0.1,zoom * pow(1.2,Double(step))))
+        } else {zoom = step == 0 ? 1 : min(2.5,max(0.6,zoom + Double(step)/10))}
+    }
+    private var saved = ""
     private(set) var revision = 0
     private var countCache:Int?
-    var characterCount:Int {
+    var characterCount:Int? {
         if let countCache {return countCache}
-        let count = text.count
-        countCache = count
-        return count
+        guard canEdit,let buffer,buffer.utf8.count <= 128*1024 else {return nil}
+        countCache = buffer.count
+        return countCache
     }
-    private(set) var original:Data
-    private var bom:Bool
-    private var crlf:Bool
-    private var preparedIndex:DocumentIndex?
+
+    @MainActor func countAfterEditing() async {
+        guard canEdit,characterCount == nil else {return}
+        let version = revision
+        do {
+            try await Task.sleep(for:.milliseconds(300))
+            guard version == revision,let buffer else {return}
+            let value = try await readInBackground {buffer.count}
+            guard version == revision else {return}
+            objectWillChange.send()
+            countCache = value
+        } catch { /* Another edit or a tab switch cancelled the count. */ }
+    }
+    private(set) var original = Data()
+    private(set) var bom = false
+    private(set) var crlf = false
+    private(set) var diskStamp:FileStamp?
+    @Published var draftError = false
     private(set) var savedVersion = 0
     @Published var notice:FileNotice?
     @Published var reloadID = 0
     var ignoredChange:FileStamp?
+    // URL parameters are transient. They never enter the path used to open/save a file.
+    var htmlPath:String?
+    var htmlQuery:String?
     var htmlFragment:String?
+    @Published var previewIssues = Set<String>()
     private(set) var dirty = false
     var selection = NSRange(location:0,length:0)
+    var pendingHit:(SearchHit,String)?
     var editOffset = NSPoint.zero
     var readOffset:Double = 0
-    init(_ file:URL) throws {
+    init(_ file:URL,deferred:Bool = false) throws {
         url = file.standardizedFileURL.resolvingSymlinksInPath()
         guard let kind = Kind(url) else {throw problem("Leaf 暂不支持「\(file.lastPathComponent)」的文件格式。")}
         self.kind = kind
+        fitWidth = kind != .html
         guard (try url.resourceValues(forKeys:[.isRegularFileKey])).isRegularFile == true,
               FileManager.default.isReadableFile(atPath:url.path) else {throw problem("无法读取此文件。")}
-        // Quick Look loads only the selected tab. Never decode a preview file as UTF-8.
-        let data = kind.editable ? try Data(contentsOf:url) : Data()
-        original = data
-        let decoded = try Self.decode(data,file)
-        bom = decoded.bom
-        crlf = decoded.crlf
-        let value = decoded.text
-        index = DocumentIndex(value,kind)
-        text = value
-        saved = value
+        if !kind.editable {diskStamp = try FileStamp(url);buffer = ""}
+        else if !deferred {try readFile()}
+    }
+
+    func reloadAttachment(_ stamp:FileStamp) {
+        diskStamp = stamp
+        reloadID += 1
+    }
+
+    func showPages(_ stamp:FileStamp) {
+        detachedEditor = nil
+        indexTask?.cancel()
+        indexTask = nil
+        cancelAutoSave()
+        RenderCache.discard(self)
+        if library?.current === self {library?.findFocus = nil}
+        buffer = ""
+        saved = ""
+        original = Data()
+        cachedIndex = nil
+        countCache = nil
+        diskStamp = stamp
+        fullSize = 0
+        dirty = false
+        paged = true
+        mode = .read
+        revision += 1
+        reloadID += 1
+        library?.drafts?.remove(self)
+    }
+
+    @MainActor func loadEntireFile() async throws {
+        guard paged, let stamp = diskStamp else {return}
+        let file = url, type = kind, version = revision
+        let snapshot = try await readInBackground {
+            guard try FileStamp(file) == stamp else {throw problem("文件已发生变化，请刷新后重试。")}
+            return try DiskText(Data(contentsOf:file),file,type)
+        }
+        guard revision == version, paged, try FileStamp(url) == stamp else {throw problem("文件已发生变化，请刷新后重试。")}
+        installFullFile(snapshot,stamp:stamp)
+    }
+
+    func installFullFile(_ snapshot:DiskText,stamp:FileStamp) {
+        fullSize = stamp.size
+        library?.findFocus = nil
+        replaceFromDisk(snapshot)
+        diskStamp = stamp
+        mode = kind == .md ? .source : .edit
+    }
+
+    private func readFile() throws {
+        let stamp = try FileStamp(url)
+        if stamp.size > Self.previewLimit {showPages(stamp);return}
+        let snapshot = try DiskText(Data(contentsOf:url),url,kind)
+        guard try FileStamp(url) == stamp else {throw problem("读取时文件已变化，请重新加载。")}
+        install(snapshot)
+        diskStamp = stamp
+        selection.location = min(selection.location,snapshot.text.utf16.count)
+        selection.length = min(selection.length,snapshot.text.utf16.count - selection.location)
+    }
+    func activate() {
+        guard !loaded else {return}
+        do {try readFile(); notice = nil}
+        catch {notice = .unavailable(error.localizedDescription)}
+    }
+    private func install(_ snapshot:DiskText) {
+        detachedEditor = nil
+        indexTask?.cancel()
+        indexTask = nil
+        cancelAutoSave()
+        paged = false
+        if snapshot.data.count <= Self.previewLimit {fullSize = 0}
+        original = snapshot.data
+        bom = snapshot.bom
+        crlf = snapshot.crlf
+        saved = snapshot.text
+        buffer = snapshot.text
+        cachedIndex = snapshot.index
+        dirty = false
+        countCache = nil
+    }
+    func sleep(underPressure:Bool = false) {
+        guard canEdit, !dirty, notice == nil, navigation.editor?.view?.hasMarkedText() != true else {return}
+        if detachedEditor != nil {
+            guard underPressure else {return}
+            detachedEditor = nil
+            history.removeAllActions()
+        }
+        indexTask?.cancel()
+        indexTask = nil
+        RenderCache.discard(self)
+        buffer = nil
+        saved = ""
+        original = Data()
+        diskStamp = nil
+        cachedIndex = nil
+        revision += 1
     }
     // Search ranges and editor selections must use the same normalized UTF-16 offsets.
     static func decode(_ data:Data,_ file:URL) throws -> (text:String,bom:Bool,crlf:Bool) {
@@ -132,37 +310,153 @@ final class Note: ObservableObject, Identifiable {
     }
     func replaceFromDisk(_ snapshot:DiskText) {
         let editor = navigation.editor
-        let range = editor?.view?.selectedRange() ?? selection
+        let range = editor?.view?.sourceSelection ?? selection
         let length = snapshot.text.utf16.count
         selection = NSMaxRange(range) <= length ? range : NSRange(location:min(range.location,length),length:0)
-        original = snapshot.data
-        bom = snapshot.bom
-        crlf = snapshot.crlf
-        saved = snapshot.text
-        preparedIndex = snapshot.index
-        text = snapshot.text
-        preparedIndex = nil
+        objectWillChange.send()
+        install(snapshot)
+        diskStamp = nil
+        revision += 1
+        library?.drafts?.remove(self)
         navigation.searchSelection = nil
         navigation.active = min(navigation.active,max(0,index.headings.count-1))
         editor?.reloadText()
         reloadID += 1
     }
 
-    func write() throws {
-        guard kind.editable else {throw problem("此格式仅支持只读预览。")}
-        guard dirty else { return }
+    private var autoSaveTimer:Timer?
+    private var autoSaveDeadline:Date?
+    private(set) var autoSaved = false
+
+    fileprivate func cancelAutoSave() {
+        autoSaveTimer?.invalidate()
+        autoSaveTimer = nil
+        autoSaveDeadline = nil
+        autoSaved = false
+    }
+
+    fileprivate func resetAutoSaveInterval() {
+        guard autoSaveTimer != nil else {return}
+        cancelAutoSave()
+        scheduleAutoSave()
+    }
+
+    // Only editor changes arm this timer. Recovering a draft must not write it back.
+    func scheduleAutoSave() {
+        guard dirty,canEdit,url.isFileURL,let delay = library?.autoSaveSeconds,delay > 0,
+              notice == nil,ignoredChange == nil else {cancelAutoSave();return}
+        let now = Date()
+        let deadline = autoSaveDeadline ?? now.addingTimeInterval(Library.maxAutoSaveDelay(delay))
+        autoSaveDeadline = deadline
+        let fire = min(now.addingTimeInterval(delay),deadline)
+        if let timer = autoSaveTimer {
+            // After firing, let the in-flight disk check finish before starting another.
+            if timer.isValid && timer.fireDate != fire {timer.fireDate = fire}
+            return
+        }
+        let timer = Timer(fire:fire,interval:0,repeats:false) { [weak self] timer in
+            Task { @MainActor in await self?.autoSave(timer) }
+        }
+        autoSaveTimer = timer
+        RunLoop.main.add(timer,forMode:.default)
+    }
+
+    @MainActor private func autoSave(_ timer:Timer) async {
+        guard timer === autoSaveTimer else {return}
+        let version = revision
+        defer {
+            if timer === autoSaveTimer {
+                autoSaveTimer = nil
+                if revision != version {scheduleAutoSave()}
+                else {cancelAutoSave()}
+            }
+        }
+        guard dirty,notice == nil,ignoredChange == nil else {return}
+        guard navigation.editor?.view?.hasMarkedText() != true else {resetAutoSaveInterval();return}
+        do {
+            try await saveInBackground(timer:timer)
+        } catch {
+            guard timer === autoSaveTimer,revision == version,notice == nil,ignoredChange == nil else {return}
+            notice = .unavailable("自动保存暂停。"+error.localizedDescription)
+        }
+    }
+
+    @MainActor fileprivate func saveInBackground(timer:Timer? = nil) async throws {
+        guard canEdit,dirty else {return}
+        guard navigation.editor?.view?.hasMarkedText() != true else {throw problem("请先完成输入法选字。")}
+        let version = revision, savedAtStart = savedVersion
+        let (stamp,data,staged) = try await Task.detached(priority:.userInitiated) { [url,original,text,bom,crlf] in
+            let stamp = try Note.checkOriginal(url,original)
+            let data = Note.encode(text,bom:bom,crlf:crlf)
+            // Stage on the destination volume. The final check and replacement
+            // stay serialized with input, manual saves and closing the tab.
+            let fm = FileManager.default
+            let folder = try fm.url(for:.itemReplacementDirectory,in:.userDomainMask,appropriateFor:url,create:true)
+            let staged = folder.appendingPathComponent("Leaf.tmp")
+            do {
+                try data.write(to:staged,options:.withoutOverwriting)
+                return (stamp,data,staged)
+            } catch {
+                try? fm.removeItem(at:folder)
+                throw error
+            }
+        }.value
+        defer {
+            DispatchQueue.global(qos:.utility).async {
+                try? FileManager.default.removeItem(at:staged.deletingLastPathComponent())
+            }
+        }
+        try Task.checkCancellation()
+        if let timer {
+            guard timer === autoSaveTimer,revision == version,dirty,notice == nil,ignoredChange == nil else {return}
+        } else {
+            guard dirty,library?.notes.contains(where:{$0 === self}) == true else {return}
+            guard version == revision,savedAtStart == savedVersion else {throw problem("保存期间文档已改变，请重新保存。")}
+        }
+        guard navigation.editor?.view?.hasMarkedText() != true, NSApp.modalWindow == nil else {
+            if timer != nil {resetAutoSaveInterval();return}
+            throw problem("请先完成输入或关闭对话框，再重新保存。")
+        }
+        try commitSave(data,stamp:stamp,staged:staged,automatic:timer != nil)
+    }
+
+    private static func checkOriginal(_ url:URL,_ original:Data) throws -> FileStamp {
+        let stamp = try FileStamp(url)
+        guard FileManager.default.isWritableFile(atPath:url.path) else {throw problem("原文件不可写，请存储副本。")}
+        guard stamp.size == original.count else {throw problem("磁盘文件大小已改变，请先存储副本。")}
         let disk = try Data(contentsOf:url)
         guard disk == original else { throw problem("磁盘上的文件已被其他程序修改。为避免覆盖，请用「文件 → 存储副本」保留你的修改。") }
+        return stamp
+    }
+    func write() throws {
+        guard canEdit else {throw problem("此格式仅支持只读预览。")}
+        guard dirty else { return }
+        guard navigation.editor?.view?.hasMarkedText() != true else {throw problem("请先完成输入法选字。")}
+        let stamp = try Self.checkOriginal(url,original)
         let data = encoded()
-        try data.write(to:url,options:.atomic)
+        try commitSave(data,stamp:stamp)
+    }
+    private func commitSave(_ data:Data,stamp:FileStamp,staged:URL? = nil,automatic:Bool = false) throws {
+        guard try FileStamp(url) == stamp else {throw problem("保存时原文件已变化，请先存储副本。")}
+        guard FileManager.default.isWritableFile(atPath:url.path) else {throw problem("原文件不可写，请存储副本。")}
+        if let staged {
+            _ = try FileManager.default.replaceItemAt(url,withItemAt:staged)
+        } else {try data.write(to:url,options:.atomic)}
+        cancelAutoSave()
+        autoSaved = automatic
         original = data
+        fullSize = Int64(data.count)
         savedVersion += 1
         notice = nil
         ignoredChange = nil
+        objectWillChange.send()
         saved = text
         dirty = false
+        diskStamp = nil
+        library?.drafts?.remove(self)
     }
-    func encoded() -> Data {
+    func encoded() -> Data {Self.encode(text,bom:bom,crlf:crlf)}
+    static func encode(_ text:String,bom:Bool,crlf:Bool) -> Data {
         let value = crlf ? text.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\n",with:"\r\n") : text
         return Data(((bom ? "\u{FEFF}":"") + value).utf8)
     }
@@ -295,7 +589,14 @@ enum WorkspaceTab:Identifiable {
 }
 
 final class Library: ObservableObject {
+    static func maxAutoSaveDelay(_ seconds:Double) -> Double {seconds == 30 ? 60 : 30}
+    var autoSaveSeconds:Double = 0 {
+        didSet {for note in notes {note.resetAutoSaveInterval()}}
+    }
     let refresh = FileRefresh()
+    let drafts:DraftStore?
+    let activity = TabActivity()
+    init(drafts:DraftStore? = nil) {self.drafts = drafts}
     @Published var query = ""
     @Published var searchFocus:UUID?
     @Published private(set) var roots:[URL] = []
@@ -315,6 +616,12 @@ final class Library: ObservableObject {
     private weak var lastDocument:Note?
     var tabFrames:[UUID:CGRect] = [:]
     @Published var pinned:Set<UUID> = []
+    @Published var liveForms:Set<UUID> = []
+    var mountedDocuments:[Note] {
+        let shown = visibleDocument
+        guard !liveForms.isEmpty else {return shown.map {[$0]} ?? []}
+        return notes.filter {$0 === shown || liveForms.contains($0.id)}
+    }
     @Published private(set) var treePins = Set(UserDefaults.standard.stringArray(forKey:"leafTreePins") ?? []) {
         didSet {UserDefaults.standard.set(Array(treePins),forKey:"leafTreePins")}
     }
@@ -330,16 +637,49 @@ final class Library: ObservableObject {
     @Published var revealTarget:URL?
     @Published var missing:[URL] = []
     @Published var quickOpen = false
-    @Published var findFocus:UUID?
+    @Published var findFocus:UUID? {
+        didSet {if findFocus == nil {showReplace = false}}
+    }
+    @Published var showReplace = false
     @Published var findStep = 0
     @Published private(set) var closed:[(url:URL,source:UUID?)] = []
     var positions = ReadingState.load()
+    private(set) var recentFiles = (UserDefaults.standard.stringArray(forKey:"leafRecentFiles") ?? []).map {URL(fileURLWithPath:$0,isDirectory:false)} {
+        didSet {UserDefaults.standard.set(recentFiles.map(\.path),forKey:"leafRecentFiles")}
+    }
+    func clearRecents() {recentFiles = []}
+    func forgetRecent(_ old:URL) {
+        recentFiles.removeAll {$0 == old || (old.hasDirectoryPath && $0.path.hasPrefix(old.path + "/"))}
+    }
+    @MainActor func pruneRecents() async {
+        let files = recentFiles
+        guard !files.isEmpty,let valid = try? await readInBackground({
+            files.filter { url in
+                var info = stat()
+                if lstat(url.path,&info) == 0 {return info.st_mode & S_IFMT == S_IFREG}
+                // A temporary permission error is not evidence that the file disappeared.
+                return errno != ENOENT && errno != ENOTDIR
+            }
+        }),files == recentFiles,valid != files else {return}
+        recentFiles = valid
+    }
 
     @Published var selected:WorkspaceTab? {
         didSet {
-            if oldValue?.id != selected?.id {findFocus = nil}
+            if oldValue?.id != selected?.id {
+                if let previous = oldValue?.note,!previous.loaded {
+                    previous.pendingHit = nil
+                    refresh.select(nil)
+                }
+                findFocus = nil
+                activity.select(in:self)
+            }
+            browser?.resume()
             guard let note = selected?.note else {return}
             note.library = self
+            if !note.loaded && Self.loadInBackground(note.url) {
+                refresh.select(note)
+            } else {note.activate()}
             lastDocument = note
             if hasWorkspace {UserDefaults.standard.set(note.url.path,forKey:"selectedTab")}
         }
@@ -369,7 +709,7 @@ final class Library: ObservableObject {
     }
     @Published var showThemes = false
     @Published var outline = false
-    var showsOutline:Bool {outline && current?.kind.editable == true}
+    var showsOutline:Bool {outline && current?.hasOutline == true}
     @Published var sync = true
     private func rememberFolders() {
         hasWorkspace = true
@@ -407,7 +747,7 @@ final class Library: ObservableObject {
     func rememberTabs() {
         let notes = self.notes
         let paths = notes.map { $0.url.path }
-        for note in notes where note.kind.editable {positions[note.url.path] = ReadingState(note)}
+        for note in notes where note.kind.searchable {positions[note.url.path] = ReadingState(note)}
         ReadingState.store(&positions,open:Set(paths))
         guard hasWorkspace else {return}
         let defaults = UserDefaults.standard
@@ -459,7 +799,7 @@ final class Library: ObservableObject {
     func open(_ url:URL,sample:Bool = false) {open([url],sample:sample)}
     func open(_ urls:[URL],sample:Bool = false) {
         let oldCount = tabs.count
-        load(urls,restoring:false)
+        load(urls,restoring:false,record:!sample)
         guard tabs.count > oldCount,let current else {return}
         if hasWorkspace {rememberTabs()}
         else {
@@ -467,23 +807,32 @@ final class Library: ObservableObject {
             if !sample {rememberFolders()}
         }
     }
+    // Reuse the cancellable refresh reader for large tabs on first open and wake.
+    // Documents above the preview limit only need a stamp to enter paged mode.
+    private static func loadInBackground(_ url:URL) -> Bool {
+        guard Thread.isMainThread,let size = try? FileStamp(url).size else {return false}
+        return size > Note.backgroundLimit && size <= Note.previewLimit
+    }
     // All entry points use one document per canonical path and publish the batch once.
-    private func load(_ urls:[URL],restoring:Bool) {
+    private func load(_ urls:[URL],restoring:Bool,record:Bool = false) {
         var existing = Dictionary(uniqueKeysWithValues:notes.map {($0.url,$0)})
         var folders:[URL] = [], added:[WorkspaceTab] = []
+        var opened:[URL] = []
         var last:Note?
         for url in urls {
             let file = url.standardizedFileURL.resolvingSymlinksInPath()
-            if let note = existing[file] {last = note;continue}
+            if let note = existing[file] {last = note;if record {opened.append(file)};continue}
             if !restoring && (try? file.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true {
                 folders.append(file)
                 continue
             }
             do {
-                let note = try Note(file)
+                let note = try Note(file,deferred:restoring || urls.count > 1 || Self.loadInBackground(file))
+                note.library = self
                 positions[file.path]?.restore(note)
                 existing[file] = note
                 added.append(.file(note))
+                if record {opened.append(file)}
                 last = note
             } catch {
                 if !restoring {showError(error)}
@@ -491,6 +840,10 @@ final class Library: ObservableObject {
             }
         }
         if !folders.isEmpty {addFolders(folders)}
+        if !opened.isEmpty {
+            var seen = Set<URL>()
+            recentFiles = Array((opened.reversed() + recentFiles).filter {seen.insert($0).inserted}.prefix(12))
+        }
         if !added.isEmpty {
             missing.removeAll {existing[$0] != nil}
             tabs.append(contentsOf:added)
@@ -513,11 +866,12 @@ final class Library: ObservableObject {
         guard panel.runModal() == .OK else {return}
         if folder {addFolders(panel.urls)} else {open(panel.urls)}
     }
-    func create(_ copy:Note? = nil) {
-        guard copy?.kind.editable != false else {return}
+    func create(_ copy:Note? = nil,in folder:URL? = nil) {
+        guard copy?.canEdit != false else {return}
         let panel = NSSavePanel()
         panel.nameFieldStringValue = copy.map { $0.url.deletingPathExtension().lastPathComponent + " 副本." + $0.url.pathExtension } ?? "未命名.md"
-        panel.directoryURL = preferredFolder
+        panel.directoryURL = folder ?? preferredFolder
+        panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.canSelectHiddenExtension = true
         panel.message = "使用 .md、.html、.txt、.csv、.json 等文本扩展名"
@@ -527,8 +881,40 @@ final class Library: ObservableObject {
             try (copy?.encoded() ?? Data()).write(to:url,options:.withoutOverwriting)
             generation += 1
             open(url)
+            if folder != nil && contains(url) {locate(url)}
             if current?.url == url.standardizedFileURL.resolvingSymlinksInPath() {current?.mode = .edit}
         } catch { showError(error) }
+    }
+    func createFolder(_ name:String,in folder:URL) throws {
+        let name = name.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty,!name.hasPrefix("."),!name.contains("/"),!name.contains(":"),
+              !name.utf8.contains(0),folder.isFileURL,folder.hasDirectoryPath else {
+            throw problem("请输入单个文件夹名称，不要以点开头或包含斜杠、冒号。")
+        }
+        let url = folder.appendingPathComponent(name,isDirectory:true)
+        try FileManager.default.createDirectory(at:url,withIntermediateDirectories:false)
+        locate(url)
+        rememberTabs()
+    }
+
+    private(set) var savingAll = false
+    @MainActor func saveAll() async -> [String] {
+        guard !savingAll else {return []}
+        savingAll = true
+        defer {savingAll = false}
+        let batch = notes.filter(\.dirty).map {($0,$0.revision)}
+        var failures = [String]()
+        for (note,version) in batch where note.dirty && notes.contains(where:{$0 === note}) {
+            do {
+                guard note.revision == version else {throw problem("保存期间文档已改变，请重新保存。")}
+                try await note.saveInBackground()
+            } catch {
+                if note.dirty && notes.contains(where:{$0 === note}) {
+                    failures.append(note.url.path + "\n" + error.localizedDescription)
+                }
+            }
+        }
+        return failures
     }
     @discardableResult func save(_ note:Note) -> Bool {
         do { try note.write(); return true } catch { showError(error); return false }
@@ -577,6 +963,7 @@ final class Library: ObservableObject {
         try move(url)
         treePins = treePins.filter {!affected($0)}
         favorites.removeAll {affected($0.path)}
+        recentFiles.removeAll {affected($0.path)}
         closed.removeAll {$0.url.isFileURL && affected($0.url.path)}
         missing.removeAll {affected($0.path)}
         positions = positions.filter {!affected($0.key)}
@@ -611,8 +998,11 @@ final class Library: ObservableObject {
         for tab in closing {
             switch tab {
             case .file(let note):
+                note.cancelAutoSave()
+                drafts?.remove(note)
+                RenderCache.discard(note)
                 if !trashed {
-                    if note.kind.editable {positions[note.url.path] = ReadingState(note)}
+                    if note.kind.searchable {positions[note.url.path] = ReadingState(note)}
                     closed.append((note.url,nil))
                 }
             case .web(let session):
@@ -623,6 +1013,7 @@ final class Library: ObservableObject {
         }
         if closed.count > 30 {closed.removeFirst(closed.count-30)}
         pinned.subtract(ids)
+        liveForms.subtract(ids)
         tabs.removeAll {ids.contains($0.id)}
         selected = keeping ?? tabs.first {$0.id == previous?.id} ?? tabs.first {$0.id == opener}
             ?? (tabs.isEmpty ? nil : tabs[min(index,tabs.count-1)])

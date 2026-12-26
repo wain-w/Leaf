@@ -187,11 +187,43 @@ const LeafScroll = (() => {
 
 extension LocalPage:WKScriptMessageHandler {
     func userContentController(_ userContentController:WKUserContentController,didReceive message:WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, note.navigation.preview === self, ready else {return}
-        if message.name == "documentLink", let raw = message.body as? String {
-            note.library?.follow(raw,from:note)
+        guard note.navigation.preview === self, message.webView === web else {return}
+        let source = message.frameInfo.request.url
+        guard accepts(message.frameInfo) else {return}
+        if message.name == "previewIssue", let form = message.body as? [String:Any],
+           let id = form["frame"] as? String, let active = form["active"] as? Bool {
+            if active {activeForms.insert(id)} else {activeForms.remove(id)}
+            if let library = note.library {
+                if activeForms.isEmpty {
+                    library.liveForms.remove(note.id)
+                    if library.current === note {library.refresh.formCleared(note)}
+                    // Form state belongs to Library, not the note observed by Preview.
+                    if note.mode != .edit,let web {render(web)}
+                } else {library.liveForms.insert(note.id)}
+            }
             return
         }
+        if message.name == "previewIssue", let kind = message.body as? String {
+            switch kind {
+            case "click":
+                if note.library?.current === note {
+                    click = (source,message.frameInfo.isMainFrame,ProcessInfo.processInfo.systemUptime)
+                }
+            case "clickEnd":
+                if click?.url == source && click?.main == message.frameInfo.isMainFrame {click = nil}
+            case "resource": issue("部分资源无法加载")
+            case "policy": issue("页面安全策略限制了资源")
+            case "script": issue("页面脚本运行出错")
+            default: break
+            }
+            return
+        }
+        if message.name == "documentLink", let raw = message.body as? String {
+            click = nil
+            followLink(raw,source:message.frameInfo.isMainFrame ? web?.url ?? source : source)
+            return
+        }
+        guard message.frameInfo.isMainFrame, ready else {return}
         guard let values = message.body as? [Double],values.allSatisfy(\.isFinite) else {return}
         // Programmatic scrolling must update the bookmark without echoing into the editor.
         if values.count == 1 || values.count == 2 {
